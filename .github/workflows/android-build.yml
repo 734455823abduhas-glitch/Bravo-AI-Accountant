@@ -59,9 +59,19 @@ jobs:
         run: chmod +x gradlew
 
       - name: Prepare debug keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+          if [ ! -s debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              tr -d '\r\n' < debug.keystore.base64 | base64 --decode > debug.keystore
+            elif [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+              printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > debug.keystore
+            fi
+          fi
+          if [ ! -s debug.keystore ]; then
+            echo "::error::Missing debug.keystore. Ensure debug.keystore.base64 is committed to main or set the DEBUG_KEYSTORE_BASE64 repository secret."
+            exit 1
           fi
 
       - name: Run unit & Robolectric tests
