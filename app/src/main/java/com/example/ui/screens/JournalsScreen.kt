@@ -107,10 +107,12 @@ fun JournalsScreen(
     ) -> Unit,
     onPostEntry: (Long) -> Unit,
     onDeleteDraft: (Long) -> Unit,
-    onReverseEntry: (Long, String) -> Unit
+    onReverseEntry: (Long, String) -> Unit,
+    onPostFxRevaluation: (Long, String, String, () -> Unit) -> Unit = { _, _, _, _ -> }
 ) {
     var statusFilter by remember { mutableStateOf<EntryStatus?>(null) }
     var showEditor by remember { mutableStateOf(false) }
+    var showFxDialog by remember { mutableStateOf(false) }
     var reversingTarget by remember { mutableStateOf<JournalEntryWithLines?>(null) }
 
     LaunchedEffect(openComposerImmediately) {
@@ -148,6 +150,11 @@ fun JournalsScreen(
                 .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    OutlinedButton(onClick = { showFxDialog = true }, modifier = Modifier.testTag("fx_reval_btn")) {
+                        Text("إعادة تقييم العملات")
+                    }
+                }
                 item {
                     FilterChip(
                         selected = statusFilter == null,
@@ -889,3 +896,75 @@ private fun ReversalEntryDialog(
         }
     )
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FxRevaluationDialog(
+    state: BravoUiState,
+    onDismiss: () -> Unit,
+    onConfirm: (Long, String, String) -> Unit
+) {
+    val baseCcy = state.activeCompany?.baseCurrencyCode ?: "SAR"
+    val foreignCurrencies = remember(state.currencies, baseCcy) {
+        state.currencies.filter { it.isActive && it.code != baseCcy }.map { it.code }
+    }
+    val postables = remember(state.accounts) { state.accounts.filter { it.isPostable && it.isActive } }
+    var selAcc by remember { mutableStateOf(postables.firstOrNull { it.code.startsWith("1101") || it.code.startsWith("1102") } ?: postables.firstOrNull()) }
+    var accExp by remember { mutableStateOf(false) }
+    var selCcy by remember { mutableStateOf(foreignCurrencies.firstOrNull() ?: "USD") }
+    var ccyExp by remember { mutableStateOf(false) }
+    var newRate by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("إعادة تقييم فروق العملات الأجنبية", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "يحتسب النظام رصيد الحساب بالعملة الأجنبية ويُثبت قيد أرباح (4302) أو خسائر (5203) فروق العملة تلقائياً.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                ExposedDropdownMenuBox(expanded = accExp, onExpandedChange = { accExp = !accExp }) {
+                    OutlinedTextField(
+                        value = selAcc?.let { "${it.code} - ${it.nameAr}" } ?: "",
+                        onValueChange = {}, readOnly = true, label = { Text("الحساب المراد تقييمه") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(accExp) },
+                        modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth()
+                    )
+                    ExposedDropdownMenu(expanded = accExp, onDismissRequest = { accExp = false }) {
+                        postables.forEach { a ->
+                            DropdownMenuItem(text = { Text("${a.code} - ${a.nameAr}") }, onClick = { selAcc = a; accExp = false })
+                        }
+                    }
+                }
+                ExposedDropdownMenuBox(expanded = ccyExp, onExpandedChange = { ccyExp = !ccyExp }) {
+                    OutlinedTextField(
+                        value = selCcy, onValueChange = {}, readOnly = true, label = { Text("العملة الأجنبية") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(ccyExp) },
+                        modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth()
+                    )
+                    ExposedDropdownMenu(expanded = ccyExp, onDismissRequest = { ccyExp = false }) {
+                        foreignCurrencies.forEach { c ->
+                            DropdownMenuItem(text = { Text(c) }, onClick = { selCcy = c; ccyExp = false })
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = newRate,
+                    onValueChange = { newRate = it },
+                    label = { Text("سعر الصرف الجديد (بـ $baseCcy)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { selAcc?.let { onConfirm(it.id, selCcy, newRate) } },
+                colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary)
+            ) { Text("ترحيل التقييم") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } }
+    )
+}
+

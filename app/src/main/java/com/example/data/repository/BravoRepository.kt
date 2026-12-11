@@ -1,6 +1,8 @@
 package com.example.data.repository
 
 import android.content.Context
+import android.net.Uri
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -13,33 +15,89 @@ import com.example.data.local.DatabaseSeeder
 import com.example.data.local.entity.AccountEntity
 import com.example.data.local.entity.AccountMappingEntity
 import com.example.data.local.entity.AccountingDocumentEntity
+import com.example.data.local.entity.AssetDepreciationRunEntity
 import com.example.data.local.entity.AuditLogEntity
+import com.example.data.local.entity.BomWithLines
 import com.example.data.local.entity.BranchEntity
 import com.example.data.local.entity.CompanyEntity
+import com.example.data.local.entity.CompanySettingEntity
 import com.example.data.local.entity.CostCenterEntity
 import com.example.data.local.entity.CurrencyEntity
 import com.example.data.local.entity.ExchangeRateEntity
+import com.example.data.local.entity.FinancialVoucherEntity
 import com.example.data.local.entity.FiscalPeriodEntity
 import com.example.data.local.entity.FiscalYearEntity
+import com.example.data.local.entity.FixedAssetEntity
+import com.example.data.local.entity.InventoryItemEntity
+import com.example.data.local.entity.InvoiceWithLines
 import com.example.data.local.entity.JournalEntryWithLines
 import com.example.data.local.entity.JournalLineEntity
 import com.example.data.local.entity.OpeningBalanceBatchWithLines
+import com.example.data.local.entity.PartyEntity
+import com.example.data.local.entity.ProductionOrderEntity
+import com.example.data.local.entity.StockMovementEntity
+import com.example.data.local.entity.TaxEntity
+import com.example.data.local.entity.TreasuryAccountEntity
 import com.example.data.local.entity.UserEntity
+import com.example.data.local.entity.WarehouseEntity
+import com.example.data.local.entity.WarehouseStockEntity
 import com.example.data.local.enums.ActivityType
 import com.example.data.local.enums.AuditAction
 import com.example.data.local.enums.FiscalStatus
 import com.example.data.local.enums.Permission
+import com.example.data.local.enums.UserRole
 import com.example.domain.engine.AccountLinkingEngine
+import com.example.domain.engine.AccountStatementReport
 import com.example.domain.engine.AccountingEngine
 import com.example.domain.engine.AccountingException
+import com.example.domain.engine.BalanceSheetReport
+import com.example.domain.engine.BranchOrCostCenterPnlRow
+import com.example.domain.engine.CashFlowReport
 import com.example.domain.engine.ChartOfAccountsEngine
 import com.example.domain.engine.CoaExcelImportResult
 import com.example.domain.engine.CreateAccountCommand
+import com.example.domain.engine.CreateBomCommand
+import com.example.domain.engine.CreateFixedAssetCommand
+import com.example.domain.engine.CreateInventoryItemCommand
+import com.example.domain.engine.CreateInvoiceCommand
 import com.example.domain.engine.CreateJournalCommand
+import com.example.domain.engine.CreatePartyCommand
+import com.example.domain.engine.CreateProductionOrderCommand
+import com.example.domain.engine.CreateTreasuryCommand
+import com.example.domain.engine.CreateVoucherCommand
+import com.example.domain.engine.CreateWarehouseCommand
+import com.example.domain.engine.DepreciationBatchSummary
+import com.example.domain.engine.EquityChangesReport
+import com.example.domain.engine.FinancialFileInspector
+import com.example.domain.engine.FinancialHealthAnalysis
+import com.example.domain.engine.FiscalYearClosingResult
+import com.example.domain.engine.FixedAssetsEngine
+import com.example.domain.engine.FixedAssetsSummaryReport
+import com.example.domain.engine.FxRevaluationResult
+import com.example.domain.engine.IncomeStatementReport
+import com.example.domain.engine.InspectedFileSummary
+import com.example.domain.engine.InventoryEngine
+import com.example.domain.engine.InventoryValuationReport
+import com.example.domain.engine.InvoicingEngine
 import com.example.domain.engine.JournalLineInput
+import com.example.domain.engine.ManufacturingCostSummary
+import com.example.domain.engine.ManufacturingEngine
+import com.example.domain.engine.MonthlyPnlRow
+import com.example.domain.engine.OfflineAiFinancialEngine
 import com.example.domain.engine.OpeningBalanceEngine
+import com.example.domain.engine.PartyAgingRow
 import com.example.domain.engine.PermissionGuard
+import com.example.domain.engine.PostedInvoiceResult
+import com.example.domain.engine.ReportExportManager
+import com.example.domain.engine.ReportTableData
+import com.example.domain.engine.ReportsEngine
+import com.example.domain.engine.SalesAndPurchasesSummary
 import com.example.domain.engine.SaveOpeningBalanceCommand
+import com.example.domain.engine.SecurityEngine
+import com.example.domain.engine.StockMovementResult
+import com.example.domain.engine.SuggestedDraftVoucher
+import com.example.domain.engine.TreasuryAndPartnersEngine
+import com.example.domain.engine.TreasuryStatusRow
 import com.example.domain.engine.TrialBalanceReport
 import com.example.domain.engine.UpdateAccountCommand
 import com.example.domain.engine.UpsertAccountMappingCommand
@@ -57,10 +115,18 @@ class BravoRepository(
 ) {
     private val seeder = DatabaseSeeder(db)
     val permissionGuard = PermissionGuard(db.securityDao())
+    val securityEngine = SecurityEngine(db, permissionGuard)
     val accountingEngine = AccountingEngine(db, permissionGuard)
     val chartOfAccountsEngine = ChartOfAccountsEngine(db, permissionGuard)
     val openingBalanceEngine = OpeningBalanceEngine(db, permissionGuard, accountingEngine)
     val accountLinkingEngine = AccountLinkingEngine(db, permissionGuard)
+    val treasuryEngine = TreasuryAndPartnersEngine(db, permissionGuard, accountingEngine)
+    val inventoryEngine = InventoryEngine(db, permissionGuard, accountingEngine)
+    val invoicingEngine = InvoicingEngine(db, permissionGuard, accountingEngine, inventoryEngine, treasuryEngine)
+    val manufacturingEngine = ManufacturingEngine(db, permissionGuard, accountingEngine, inventoryEngine)
+    val fixedAssetsEngine = FixedAssetsEngine(db, permissionGuard, accountingEngine)
+    val reportsEngine = ReportsEngine(db, accountingEngine, treasuryEngine)
+    val aiEngine = OfflineAiFinancialEngine(db, accountingEngine, reportsEngine)
     val backupManager = BackupManager(db, permissionGuard)
     val reportExportGateway: ReportExportGateway = DefaultReportExportGateway()
 
@@ -68,6 +134,7 @@ class BravoRepository(
         val ACTIVE_COMPANY_ID = longPreferencesKey("active_company_id")
         val ACTIVE_BRANCH_ID = longPreferencesKey("active_branch_id")
         val ACTIVE_USER_ID = longPreferencesKey("active_user_id")
+        val SESSION_UNLOCKED = booleanPreferencesKey("session_unlocked")
     }
 
     suspend fun initializeDatabase() {
@@ -77,6 +144,7 @@ class BravoRepository(
     val activeCompanyIdFlow: Flow<Long?> = context.bravoSessionDataStore.data.map { it[PrefKeys.ACTIVE_COMPANY_ID] }
     val activeBranchIdFlow: Flow<Long?> = context.bravoSessionDataStore.data.map { it[PrefKeys.ACTIVE_BRANCH_ID] }
     val activeUserIdFlow: Flow<Long?> = context.bravoSessionDataStore.data.map { it[PrefKeys.ACTIVE_USER_ID] }
+    val sessionUnlockedFlow: Flow<Boolean> = context.bravoSessionDataStore.data.map { it[PrefKeys.SESSION_UNLOCKED] ?: false }
 
     suspend fun setActiveCompany(companyId: Long) {
         val branches = db.organizationDao().getAllBranches().filter { it.companyId == companyId && it.isActive }
@@ -111,6 +179,21 @@ class BravoRepository(
         )
     }
 
+    suspend fun authenticateUser(username: String, pin: String, companyId: Long?): UserEntity {
+        val user = securityEngine.authenticate(username, pin, companyId)
+        context.bravoSessionDataStore.edit { prefs ->
+            prefs[PrefKeys.ACTIVE_USER_ID] = user.id
+            prefs[PrefKeys.SESSION_UNLOCKED] = true
+        }
+        return user
+    }
+
+    suspend fun lockSession() {
+        context.bravoSessionDataStore.edit { prefs ->
+            prefs[PrefKeys.SESSION_UNLOCKED] = false
+        }
+    }
+
     // Reactive Flows
     fun observeCompanies(): Flow<List<CompanyEntity>> = db.organizationDao().observeCompanies()
     fun observeBranches(companyId: Long): Flow<List<BranchEntity>> = db.organizationDao().observeBranches(companyId)
@@ -129,6 +212,22 @@ class BravoRepository(
     fun observePostedLines(companyId: Long): Flow<List<JournalLineEntity>> = db.journalDao().observePostedLines(companyId)
     fun observeUsers(): Flow<List<UserEntity>> = db.securityDao().observeUsers()
     fun observeAuditLogs(): Flow<List<AuditLogEntity>> = db.securityDao().observeAuditLogs()
+
+    // Phase 3 Reactive Flows
+    fun observeCompanySetting(companyId: Long): Flow<CompanySettingEntity?> = db.inventoryDao().observeCompanySetting(companyId)
+    fun observeParties(companyId: Long): Flow<List<PartyEntity>> = db.partyTreasuryDao().observeParties(companyId)
+    fun observeTreasuryAccounts(companyId: Long): Flow<List<TreasuryAccountEntity>> = db.partyTreasuryDao().observeTreasuryAccounts(companyId)
+    fun observeVouchers(companyId: Long): Flow<List<FinancialVoucherEntity>> = db.partyTreasuryDao().observeVouchers(companyId)
+    fun observeWarehouses(companyId: Long): Flow<List<WarehouseEntity>> = db.inventoryDao().observeWarehouses(companyId)
+    fun observeItems(companyId: Long): Flow<List<InventoryItemEntity>> = db.inventoryDao().observeItems(companyId)
+    fun observeStocks(companyId: Long): Flow<List<WarehouseStockEntity>> = db.inventoryDao().observeStocks(companyId)
+    fun observeMovements(companyId: Long): Flow<List<StockMovementEntity>> = db.inventoryDao().observeMovements(companyId)
+    fun observeTaxes(companyId: Long): Flow<List<TaxEntity>> = db.commercialDao().observeTaxes(companyId)
+    fun observeInvoicesWithLines(companyId: Long): Flow<List<InvoiceWithLines>> = db.commercialDao().observeInvoicesWithLines(companyId)
+    fun observeBomsWithLines(companyId: Long): Flow<List<BomWithLines>> = db.manufacturingDao().observeBomsWithLines(companyId)
+    fun observeProductionOrders(companyId: Long): Flow<List<ProductionOrderEntity>> = db.manufacturingDao().observeProductionOrders(companyId)
+    fun observeFixedAssets(companyId: Long): Flow<List<FixedAssetEntity>> = db.fixedAssetDao().observeFixedAssets(companyId)
+    fun observeDepreciationRuns(companyId: Long): Flow<List<AssetDepreciationRunEntity>> = db.fixedAssetDao().observeDepreciationRuns(companyId)
 
     // Organization & Setup Actions
     suspend fun createCompany(
@@ -204,6 +303,7 @@ class BravoRepository(
             }
             seeder.seedDefaultChartOfAccounts(companyId)
             seeder.seedDefaultAccountMappings(companyId)
+            seeder.ensureExtendedErpDefaults(companyId)
 
             db.securityDao().insertAuditLog(
                 AuditLogEntity(
@@ -349,7 +449,53 @@ class BravoRepository(
         }
     }
 
-    // Delegations to Accounting Engine, COA Engine, Opening Balance Engine & Account Linking
+    suspend fun postFxRevaluation(
+        companyId: Long,
+        branchId: Long,
+        accountId: Long,
+        foreignCurrencyCode: String,
+        newRate: BigDecimal,
+        revaluationDate: Long,
+        userId: Long
+    ): FxRevaluationResult = accountingEngine.postFxRevaluation(
+        companyId = companyId,
+        branchId = branchId,
+        accountId = accountId,
+        foreignCurrencyCode = foreignCurrencyCode,
+        newRate = newRate,
+        revaluationDate = revaluationDate,
+        userId = userId
+    )
+
+    // Users & Security Actions
+    suspend fun createUser(
+        username: String,
+        fullNameAr: String,
+        role: UserRole,
+        pin: String,
+        customPermissions: Set<Permission>? = null,
+        actorUserId: Long,
+        companyId: Long? = null
+    ): UserEntity = securityEngine.createUser(username, fullNameAr, role, pin, customPermissions, actorUserId, companyId)
+
+    suspend fun updateUserPermissionsAndStatus(
+        targetUserId: Long,
+        role: UserRole,
+        customPermissions: Set<Permission>?,
+        isActive: Boolean,
+        newPin: String? = null,
+        actorUserId: Long,
+        companyId: Long? = null
+    ): UserEntity = securityEngine.updateUserPermissionsAndStatus(targetUserId, role, customPermissions, isActive, newPin, actorUserId, companyId)
+
+    suspend fun changeOwnPin(
+        userId: Long,
+        currentPin: String,
+        newPin: String,
+        companyId: Long? = null
+    ) = securityEngine.changeOwnPin(userId, currentPin, newPin, companyId)
+
+    // Chart of Accounts, Journals & Periods
     suspend fun suggestNextAccountCode(companyId: Long, parentId: Long?): String =
         chartOfAccountsEngine.suggestNextCode(companyId, parentId)
 
@@ -430,9 +576,176 @@ class BravoRepository(
     suspend fun reopenFiscalPeriod(periodId: Long, userId: Long) =
         accountingEngine.reopenFiscalPeriod(periodId, userId)
 
+    suspend fun closeFiscalYear(
+        fiscalYearId: Long,
+        retainedEarningsAccountId: Long? = null,
+        userId: Long
+    ): FiscalYearClosingResult = accountingEngine.closeFiscalYear(fiscalYearId, retainedEarningsAccountId, userId)
+
+    // Company Settings & Operational ERP Engines
+    suspend fun updateCompanySettings(
+        companyId: Long,
+        allowNegativeStock: Boolean,
+        enforceCreditLimit: Boolean,
+        defaultVatPercent: BigDecimal,
+        aiCloudEndpointHint: String,
+        aiCloudEnabled: Boolean,
+        userId: Long
+    ): CompanySettingEntity = inventoryEngine.updateCompanySettings(
+        companyId, allowNegativeStock, enforceCreditLimit, defaultVatPercent, aiCloudEndpointHint, aiCloudEnabled, userId
+    )
+
+    suspend fun createParty(cmd: CreatePartyCommand): PartyEntity = treasuryEngine.createParty(cmd)
+    suspend fun createTreasuryAccount(cmd: CreateTreasuryCommand): TreasuryAccountEntity = treasuryEngine.createTreasuryAccount(cmd)
+    suspend fun createAndPostVoucher(cmd: CreateVoucherCommand): Pair<FinancialVoucherEntity, JournalEntryWithLines> =
+        treasuryEngine.createAndPostVoucher(cmd)
+    suspend fun reconcileBankVoucher(voucherId: Long, reconciled: Boolean, userId: Long): FinancialVoucherEntity =
+        treasuryEngine.reconcileBankVoucher(voucherId, reconciled, userId)
+
+    suspend fun createTax(companyId: Long, code: String, nameAr: String, ratePercent: BigDecimal, userId: Long): TaxEntity =
+        invoicingEngine.createTax(companyId, code, nameAr, ratePercent, userId)
+
+    suspend fun createAndPostInvoice(cmd: CreateInvoiceCommand): PostedInvoiceResult =
+        invoicingEngine.createAndPostInvoice(cmd)
+
+    suspend fun createWarehouse(cmd: CreateWarehouseCommand): WarehouseEntity = inventoryEngine.createWarehouse(cmd)
+    suspend fun createItem(cmd: CreateInventoryItemCommand): InventoryItemEntity = inventoryEngine.createItem(cmd)
+
+    suspend fun transferStock(
+        companyId: Long,
+        branchId: Long,
+        fromWarehouseId: Long,
+        toWarehouseId: Long,
+        itemId: Long,
+        quantityInBaseUnit: BigDecimal,
+        transferDate: Long,
+        notes: String,
+        userId: Long
+    ): Pair<StockMovementResult, StockMovementResult> = inventoryEngine.transferStock(
+        companyId, branchId, fromWarehouseId, toWarehouseId, itemId, quantityInBaseUnit, transferDate, notes, userId
+    )
+
+    suspend fun postStockCountAdjustment(
+        companyId: Long,
+        branchId: Long,
+        warehouseId: Long,
+        itemId: Long,
+        countedQtyBase: BigDecimal,
+        unitCostOverrideBase: BigDecimal?,
+        adjustmentDate: Long,
+        notes: String,
+        userId: Long
+    ): StockMovementResult = inventoryEngine.postStockCountAdjustment(
+        companyId, branchId, warehouseId, itemId, countedQtyBase, unitCostOverrideBase, adjustmentDate, notes, userId
+    )
+
+    suspend fun createBom(cmd: CreateBomCommand): BomWithLines = manufacturingEngine.createBom(cmd)
+    suspend fun createProductionOrder(cmd: CreateProductionOrderCommand): ProductionOrderEntity =
+        manufacturingEngine.createProductionOrder(cmd)
+
+    suspend fun releaseProductionOrder(orderId: Long, issueDate: Long, userId: Long): ProductionOrderEntity =
+        manufacturingEngine.releaseAndIssueMaterials(orderId, issueDate, userId)
+
+    suspend fun completeProductionOrder(
+        orderId: Long,
+        actualGoodQty: BigDecimal,
+        scrapQty: BigDecimal,
+        actualOverheadBase: BigDecimal?,
+        completionDate: Long,
+        userId: Long
+    ): ProductionOrderEntity = manufacturingEngine.completeProductionOrder(
+        orderId, actualGoodQty, scrapQty, actualOverheadBase, completionDate, userId
+    )
+
+    suspend fun registerFixedAsset(cmd: CreateFixedAssetCommand): FixedAssetEntity = fixedAssetsEngine.registerAsset(cmd)
+    suspend fun runMonthlyDepreciation(
+        companyId: Long,
+        periodKey: String,
+        runDate: Long,
+        targetAssetId: Long? = null,
+        userId: Long
+    ): DepreciationBatchSummary = fixedAssetsEngine.runMonthlyDepreciation(companyId, periodKey, runDate, targetAssetId, userId)
+
+    suspend fun disposeFixedAsset(
+        assetId: Long,
+        disposalDate: Long,
+        proceedsBase: BigDecimal,
+        proceedsAccountId: Long?,
+        userId: Long
+    ): Pair<FixedAssetEntity, JournalEntryWithLines> =
+        fixedAssetsEngine.disposeAsset(assetId, disposalDate, proceedsBase, proceedsAccountId, userId)
+
+    // Comprehensive Reporting Suite
     suspend fun computeTrialBalance(companyId: Long, fromDate: Long, toDate: Long): TrialBalanceReport =
         accountingEngine.computeTrialBalance(companyId, fromDate, toDate)
 
+    suspend fun generateAccountStatement(companyId: Long, accountId: Long, fromDate: Long, toDate: Long): AccountStatementReport =
+        reportsEngine.generateAccountStatement(companyId, accountId, fromDate, toDate)
+
+    suspend fun generateGeneralLedger(companyId: Long, fromDate: Long, toDate: Long): List<AccountStatementReport> =
+        reportsEngine.generateGeneralLedger(companyId, fromDate, toDate)
+
+    suspend fun generateIncomeStatement(companyId: Long, fromDate: Long, toDate: Long): IncomeStatementReport =
+        reportsEngine.generateIncomeStatement(companyId, fromDate, toDate)
+
+    suspend fun generateBalanceSheet(companyId: Long, asOfDate: Long): BalanceSheetReport =
+        reportsEngine.generateBalanceSheet(companyId, asOfDate)
+
+    suspend fun generateCashFlowStatement(companyId: Long, fromDate: Long, toDate: Long): CashFlowReport =
+        reportsEngine.generateCashFlowStatement(companyId, fromDate, toDate)
+
+    suspend fun generateEquityChanges(companyId: Long, fromDate: Long, toDate: Long): EquityChangesReport =
+        reportsEngine.generateEquityChanges(companyId, fromDate, toDate)
+
+    suspend fun generateMonthlyPnl(companyId: Long, year: Int): List<MonthlyPnlRow> =
+        reportsEngine.generateMonthlyPnl(companyId, year)
+
+    suspend fun generateSalesAndPurchasesSummary(companyId: Long, fromDate: Long, toDate: Long): SalesAndPurchasesSummary =
+        reportsEngine.generateSalesAndPurchasesSummary(companyId, fromDate, toDate)
+
+    suspend fun generateInventoryValuationReport(companyId: Long): InventoryValuationReport =
+        reportsEngine.generateInventoryValuationReport(companyId)
+
+    suspend fun generateTreasuryStatusReport(companyId: Long): List<TreasuryStatusRow> =
+        reportsEngine.generateTreasuryStatusReport(companyId)
+
+    suspend fun generateBranchPnlReport(companyId: Long, fromDate: Long, toDate: Long): List<BranchOrCostCenterPnlRow> =
+        reportsEngine.generateBranchPnlReport(companyId, fromDate, toDate)
+
+    suspend fun generateCostCenterPnlReport(companyId: Long, fromDate: Long, toDate: Long): List<BranchOrCostCenterPnlRow> =
+        reportsEngine.generateCostCenterPnlReport(companyId, fromDate, toDate)
+
+    suspend fun generateManufacturingReport(companyId: Long): ManufacturingCostSummary =
+        reportsEngine.generateManufacturingReport(companyId)
+
+    suspend fun generateFixedAssetsReport(companyId: Long): FixedAssetsSummaryReport =
+        reportsEngine.generateFixedAssetsReport(companyId)
+
+    suspend fun computeCustomerAging(companyId: Long, asOfDate: Long): List<PartyAgingRow> =
+        reportsEngine.computeCustomerAging(companyId, asOfDate)
+
+    suspend fun computeSupplierAging(companyId: Long, asOfDate: Long): List<PartyAgingRow> =
+        reportsEngine.computeSupplierAging(companyId, asOfDate)
+
+    // AI Financial Advisor + Local Document Inspection
+    suspend fun runFullAiAudit(companyId: Long, fromDate: Long, toDate: Long): FinancialHealthAnalysis =
+        aiEngine.runFullFinancialAudit(companyId, fromDate, toDate)
+
+    suspend fun createDraftFromAiSuggestion(
+        companyId: Long,
+        branchId: Long,
+        currencyCode: String,
+        suggestion: SuggestedDraftVoucher,
+        userId: Long
+    ): JournalEntryWithLines = aiEngine.createDraftFromSuggestion(companyId, branchId, currencyCode, suggestion, userId)
+
+    fun inspectFinancialFile(uri: Uri, displayName: String): InspectedFileSummary =
+        FinancialFileInspector.inspectUri(context, uri, displayName)
+
+    fun exportReportPdfBytes(data: ReportTableData): ByteArray = ReportExportManager.generatePdfBytes(data)
+    fun exportReportXlsxBytes(data: ReportTableData): ByteArray = ReportExportManager.generateXlsxBytes(data)
+
+    // Backup & Restore v3
     suspend fun exportBackupJson(userId: Long): String =
         backupManager.exportBackupJson(userId)
 

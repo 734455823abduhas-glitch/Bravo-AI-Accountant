@@ -12,34 +12,46 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.date.DateUtils
 import com.example.core.decimal.DecimalMath
 import com.example.data.local.entity.AccountEntity
+import com.example.domain.engine.ReportTableBuilder
+import com.example.domain.engine.SuggestedDraftVoucher
 import com.example.ui.components.MonoAmountText
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
@@ -51,217 +63,270 @@ import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.NavyContainer
 import com.example.ui.theme.NavyPrimary
 import com.example.ui.viewmodel.BravoUiState
+import com.example.ui.viewmodel.ReportKind
 
 @Composable
 fun ReportsScreen(
     state: BravoUiState,
-    onRefreshTrialBalance: () -> Unit,
+    onRefreshAllReports: () -> Unit,
+    onExportPdf: (ReportKind) -> Unit,
+    onExportXlsx: (ReportKind) -> Unit,
+    onPrintReport: (ReportKind) -> Unit,
+    onSharePdf: (ReportKind) -> Unit,
     onExportCsv: () -> Unit,
     onOpenAccountStatement: (AccountEntity) -> Unit,
-    onDismissStatement: () -> Unit
+    onDismissStatement: () -> Unit,
+    onRunAiAudit: () -> Unit,
+    onCreateDraftFromSuggestion: (SuggestedDraftVoucher) -> Unit,
+    onPickFileToInspect: () -> Unit
 ) {
-    val tb = state.trialBalance
-    val currency = state.activeCompany?.baseCurrencyCode ?: "SAR"
+    var showAiMode by remember { mutableStateOf(false) }
+    var selectedReport by remember { mutableStateOf(ReportKind.TRIAL_BALANCE) }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            SectionHeader(
-                title = "ميزان المراجعة الفوري (Trial Balance)",
-                subtitle = tb?.let {
-                    "الفترة: ${DateUtils.formatDate(it.fromDate)} إلى ${DateUtils.formatDate(it.toDate)}"
-                } ?: "جاري التحميل...",
-                trailing = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(onClick = onRefreshTrialBalance) {
-                            Icon(Icons.Default.Refresh, contentDescription = "تحديث")
-                        }
-                        Button(
-                            onClick = onExportCsv,
-                            colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary)
-                        ) {
-                            Icon(Icons.Default.Download, contentDescription = null)
-                            Spacer(Modifier.width(4.dp))
-                            Text("CSV")
-                        }
-                    }
-                }
-            )
+    val company = state.activeCompany
+    val currency = company?.baseCurrencyCode ?: "SAR"
+    val tb = state.trialBalance
+    val tableData = remember(selectedReport, company, tb, state.reportsBundle) {
+        company?.let { ReportTableBuilder.build(selectedReport, it, tb, state.reportsBundle) }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        SingleChoiceSegmentedButtonRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            SegmentedButton(
+                selected = !showAiMode,
+                onClick = { showAiMode = false },
+                shape = SegmentedButtonDefaults.itemShape(0, 2)
+            ) { Text("التقارير الـ 15 والتصدير") }
+            SegmentedButton(
+                selected = showAiMode,
+                onClick = { showAiMode = true },
+                shape = SegmentedButtonDefaults.itemShape(1, 2),
+                modifier = Modifier.testTag("ai_advisor_tab")
+            ) { Text("المستشار الذكي والملفات") }
         }
 
-        if (tb != null) {
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (tb.isBalanced) BalancedGreenContainer else CrimsonContainer
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = if (tb.isBalanced) "تطابق ميزان المراجعة ✓" else "اختلال في ميزان المراجعة!",
-                                fontWeight = FontWeight.Bold,
-                                color = if (tb.isBalanced) BalancedGreen else CrimsonAccent
-                            )
-                            StatusPill(
-                                label = "${tb.rows.size} حساب نشط",
-                                containerColor = MaterialTheme.colorScheme.surface,
-                                contentColor = NavyPrimary
-                            )
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("إجمالي مدين الختام:", style = MaterialTheme.typography.bodySmall)
-                            MonoAmountText(tb.totalClosingDebit, tb.baseCurrencyCode, color = NavyPrimary)
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("إجمالي دائن الختام:", style = MaterialTheme.typography.bodySmall)
-                            MonoAmountText(tb.totalClosingCredit, tb.baseCurrencyCode, color = CrimsonAccent)
-                        }
-                    }
+        if (showAiMode) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item {
+                    AiAdvisorSection(
+                        state = state,
+                        onRunAiAudit = onRunAiAudit,
+                        onCreateDraftFromSuggestion = onCreateDraftFromSuggestion,
+                        onPickFileToInspect = onPickFileToInspect
+                    )
+                }
+                item { Spacer(Modifier.height(24.dp)) }
+            }
+        } else {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(ReportKind.entries) { kind ->
+                    FilterChip(
+                        selected = selectedReport == kind,
+                        onClick = { selectedReport = kind },
+                        label = { Text(kind.titleAr) }
+                    )
                 }
             }
 
-            if (tb.rows.isEmpty()) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 item {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            "لا توجد قيود مرحلة بعد لعرض ميزان المراجعة. قم بترحيل قيد يومية أولاً.",
-                            modifier = Modifier.padding(18.dp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    SectionHeader(
+                        title = selectedReport.titleAr,
+                        subtitle = tableData?.subtitleAr ?: "جاري التحديث...",
+                        trailing = {
+                            OutlinedButton(onClick = onRefreshAllReports) {
+                                Icon(Icons.Default.Refresh, contentDescription = "تحديث")
+                            }
+                        }
+                    )
+                }
+
+                // Real RTL PDF / XLSX / Print / Share Toolbar
+                item {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item {
+                            Button(
+                                onClick = { onExportPdf(selectedReport) },
+                                colors = ButtonDefaults.buttonColors(containerColor = CrimsonAccent),
+                                modifier = Modifier.testTag("export_pdf_btn")
+                            ) {
+                                Icon(Icons.Default.PictureAsPdf, contentDescription = null)
+                                Spacer(Modifier.width(4.dp))
+                                Text("حفظ PDF")
+                            }
+                        }
+                        item {
+                            Button(
+                                onClick = { onExportXlsx(selectedReport) },
+                                colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary),
+                                modifier = Modifier.testTag("export_xlsx_btn")
+                            ) {
+                                Icon(Icons.Default.TableChart, contentDescription = null)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Excel XLSX")
+                            }
+                        }
+                        item {
+                            OutlinedButton(onClick = { onPrintReport(selectedReport) }, modifier = Modifier.testTag("print_report_btn")) {
+                                Icon(Icons.Default.Print, contentDescription = null)
+                                Spacer(Modifier.width(4.dp))
+                                Text("طباعة")
+                            }
+                        }
+                        item {
+                            OutlinedButton(onClick = { onSharePdf(selectedReport) }, modifier = Modifier.testTag("share_report_btn")) {
+                                Icon(Icons.Default.Share, contentDescription = null)
+                                Spacer(Modifier.width(4.dp))
+                                Text("مشاركة")
+                            }
+                        }
+                        if (selectedReport == ReportKind.TRIAL_BALANCE) {
+                            item {
+                                OutlinedButton(onClick = onExportCsv) { Text("CSV") }
+                            }
+                        }
                     }
                 }
-            } else {
-                items(tb.rows, key = { it.account.id }) { row ->
-                    Card(
-                        onClick = { onOpenAccountStatement(row.account) },
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        row.account.code,
-                                        fontFamily = MonoFontFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        color = NavyPrimary
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(row.account.nameAr, fontWeight = FontWeight.SemiBold)
+
+                // Special Interactive View for Trial Balance (Clickable to Account Statement)
+                if (selectedReport == ReportKind.TRIAL_BALANCE && tb != null) {
+                    item {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = if (tb.isBalanced) BalancedGreenContainer else CrimsonContainer),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text(if (tb.isBalanced) "تطابق ميزان المراجعة ✓" else "اختلال في الميزان!", fontWeight = FontWeight.Bold, color = if (tb.isBalanced) BalancedGreen else CrimsonAccent)
+                                    StatusPill("${tb.rows.size} حساب", MaterialTheme.colorScheme.surface, NavyPrimary)
                                 }
-                                StatusPill(row.account.accountType.labelAr, NavyContainer, NavyPrimary)
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("ختام مدين / دائن:", style = MaterialTheme.typography.bodySmall)
+                                    MonoAmountText(tb.totalClosingDebit, tb.baseCurrencyCode, color = NavyPrimary)
+                                }
                             }
-                            Spacer(Modifier.height(6.dp))
-                            HorizontalDivider()
-                            Spacer(Modifier.height(6.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                        }
+                    }
+                    items(tb.rows, key = { it.account.id }) { row ->
+                        Card(
+                            onClick = { onOpenAccountStatement(row.account) },
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text("${row.account.code} - ${row.account.nameAr}", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                    StatusPill(row.account.accountType.labelAr, NavyContainer, NavyPrimary)
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    MonoAmountText(row.periodDebit, currency, fontSize = 12.sp, color = NavyPrimary)
+                                    MonoAmountText(row.periodCredit, currency, fontSize = 12.sp, color = CrimsonAccent)
+                                    val closeBal = if (DecimalMath.isPositive(row.closingDebit)) row.closingDebit else row.closingCredit
+                                    MonoAmountText(closeBal, currency, fontSize = 12.sp, color = BalancedGreen)
+                                }
+                            }
+                        }
+                    }
+                } else if (tableData != null) {
+                    if (tableData.rows.isEmpty()) {
+                        item {
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column {
-                                    Text("حركة المدين", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    MonoAmountText(row.periodDebit, currency, fontSize = 13.sp, color = NavyPrimary)
+                                Text(
+                                    "لا توجد بيانات مرحلة لهذا التقرير خلال الفترة المحددة.",
+                                    modifier = Modifier.padding(18.dp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    } else {
+                        items(tableData.rows.indices.toList()) { idx ->
+                            val r = tableData.rows[idx]
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    tableData.headers.forEachIndexed { colIdx, hdr ->
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text(hdr, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(r.getOrNull(colIdx).orEmpty(), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
                                 }
-                                Column {
-                                    Text("حركة الدائن", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    MonoAmountText(row.periodCredit, currency, fontSize = 13.sp, color = CrimsonAccent)
-                                }
-                                Column(horizontalAlignment = Alignment.End) {
-                                    Text("الرصيد الختامي", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    if (DecimalMath.isPositive(row.closingDebit)) {
-                                        MonoAmountText(row.closingDebit, currency, fontSize = 13.sp, color = BalancedGreen)
-                                    } else {
-                                        MonoAmountText(row.closingCredit, currency, fontSize = 13.sp, color = CrimsonAccent)
+                            }
+                        }
+                        if (tableData.footerTotals.isNotEmpty()) {
+                            item {
+                                Card(colors = CardDefaults.cardColors(containerColor = BalancedGreenContainer), modifier = Modifier.fillMaxWidth()) {
+                                    Column(modifier = Modifier.padding(12.dp)) {
+                                        Text(tableData.footerTotals.filter { it.isNotBlank() }.joinToString("  •  "), fontWeight = FontWeight.Bold, color = BalancedGreen)
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
-        }
-
-        // Future-Ready Modules Section
-        item {
-            Spacer(Modifier.height(8.dp))
-            SectionHeader(
-                title = "البنية الجاهزة للتقارير والذكاء الاصطناعي",
-                subtitle = "واجهات معمولة وفق عقود Domain معزولة للمرحلة التالية"
-            )
-        }
-
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                FutureCapabilityCard(
-                    title = "تقارير PDF المحاسبية الرسمية",
-                    subtitle = "جاهز للتكامل عبر ReportExportGateway (PDF Renderer)",
-                    icon = Icons.Default.PictureAsPdf
-                )
-                FutureCapabilityCard(
-                    title = "ملفات Excel (XLSX) التفاعلية",
-                    subtitle = "تم تفعيل تصدير واستيراد شجرة الحسابات بصيغة Excel XLSX، وتصدير ميزان المراجعة CSV",
-                    icon = Icons.Default.TableChart
-                )
-                FutureCapabilityCard(
-                    title = "مستشار براڤو الذكي (AI Financial Advisor)",
-                    subtitle = "جاهز للربط مع AiFinancialAdvisorGateway لتحليل الميزان واكتشاف الشذوذ",
-                    icon = Icons.Default.AutoAwesome
-                )
+                item { Spacer(Modifier.height(24.dp)) }
             }
         }
     }
 
     state.statementAccount?.let { acc ->
+        val detailed = state.detailedAccountStatement
         AlertDialog(
             onDismissRequest = onDismissStatement,
-            title = { Text("كشف حساب: ${acc.code} - ${acc.nameAr}", fontWeight = FontWeight.Bold) },
+            title = { Text("كشف حساب تفصيلي: ${acc.code} - ${acc.nameAr}", fontWeight = FontWeight.Bold) },
             text = {
-                if (state.accountStatementLines.isEmpty()) {
-                    Text("لا توجد حركات مرحلة على هذا الحساب")
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.height(300.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        items(state.accountStatementLines) { line ->
-                            Card(
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(8.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        line.description.ifBlank { "حركة قيد #${line.journalEntryId}" },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    if (DecimalMath.isPositive(line.debitBase)) {
-                                        MonoAmountText(line.debitBase, currency, color = NavyPrimary, fontSize = 12.sp)
-                                    } else {
-                                        MonoAmountText(line.creditBase, currency, color = CrimsonAccent, fontSize = 12.sp)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    detailed?.let { st ->
+                        Text(
+                            "الرصيد الافتتاحي: ${DecimalMath.formatMoney(st.openingBalanceBase, 2, currency)} • الختامي: ${DecimalMath.formatMoney(st.closingBalanceBase, 2, currency)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = NavyPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    HorizontalDivider()
+                    val lines = detailed?.lines.orEmpty()
+                    if (lines.isEmpty()) {
+                        Text("لا توجد حركات مرحلة على هذا الحساب خلال الفترة")
+                    } else {
+                        LazyColumn(modifier = Modifier.height(280.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(lines) { l ->
+                                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant), modifier = Modifier.fillMaxWidth()) {
+                                    Column(modifier = Modifier.padding(8.dp)) {
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text("${l.entryNumber} • ${DateUtils.formatDate(l.date)}", fontFamily = MonoFontFamily, style = MaterialTheme.typography.labelSmall)
+                                            Text("رصيد: ${DecimalMath.formatMoney(l.runningBalanceBase, 2, currency)}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                        }
+                                        Text(l.description, style = MaterialTheme.typography.bodySmall)
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text("مدين: ${l.debitBase.toPlainString()}", color = NavyPrimary, style = MaterialTheme.typography.labelSmall)
+                                            Text("دائن: ${l.creditBase.toPlainString()}", color = CrimsonAccent, style = MaterialTheme.typography.labelSmall)
+                                        }
                                     }
                                 }
                             }
@@ -269,35 +334,7 @@ fun ReportsScreen(
                     }
                 }
             },
-            confirmButton = {
-                TextButton(onClick = onDismissStatement) { Text("إغلاق") }
-            }
+            confirmButton = { TextButton(onClick = onDismissStatement) { Text("إغلاق") } }
         )
-    }
-}
-
-@Composable
-private fun FutureCapabilityCard(
-    title: String,
-    subtitle: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector
-) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier.padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(icon, contentDescription = null, tint = NavyPrimary)
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            StatusPill("بنية جاهزة", NavyContainer, NavyPrimary)
-        }
     }
 }

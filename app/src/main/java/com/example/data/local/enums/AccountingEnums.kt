@@ -78,8 +78,16 @@ enum class DocumentType(val prefix: String, val labelAr: String) {
     JOURNAL_VOUCHER("JV", "قيد يومية"),
     RECEIPT_VOUCHER("RV", "سند قبض"),
     PAYMENT_VOUCHER("PV", "سند صرف"),
+    TRANSFER_VOUCHER("TV", "سند تحويل"),
     SALES_INVOICE("SI", "فاتورة مبيعات"),
+    SALES_RETURN("SR", "مرتجع مبيعات"),
     PURCHASE_INVOICE("PI", "فاتورة مشتريات"),
+    PURCHASE_RETURN("PR", "مرتجع مشتريات"),
+    STOCK_ADJUSTMENT("ADJ", "تسوية جرد مخزني"),
+    PRODUCTION_ORDER("PRD", "أمر إنتاج"),
+    DEPRECIATION_ENTRY("DEP", "قيد إهلاك أصل"),
+    ASSET_DISPOSAL("DSP", "استبعاد أصل ثابت"),
+    FX_REVALUATION("FX", "إعادة تقييم عملات"),
     OPENING_BALANCE("OB", "قيد افتتاحي"),
     CLOSING_ENTRY("CE", "قيد إقفال"),
     REVERSAL_ENTRY("REV", "قيد عكسي")
@@ -113,6 +121,25 @@ enum class SyncStatus {
     CONFLICT
 }
 
+enum class Permission(val labelAr: String) {
+    MANAGE_COMPANY_SETUP("إدارة الشركات والفروع ومراكز التكلفة والإعدادات"),
+    MANAGE_CHART_OF_ACCOUNTS("إدارة شجرة الحسابات"),
+    CREATE_JOURNAL("إنشاء وتعديل مسودات القيود والمستندات"),
+    POST_JOURNAL("ترحيل القيود والمستندات"),
+    REVERSE_JOURNAL("إصدار قيود عكسية"),
+    MANAGE_FISCAL_PERIODS("إدارة وإقفال الفترات والسنوات المالية"),
+    MANAGE_EXCHANGE_RATES("تحديث أسعار الصرف وإعادة التقييم"),
+    MANAGE_PARTIES_INVENTORY("إدارة العملاء والموردين والمخزون والمستودعات"),
+    CREATE_INVOICES_VOUCHERS("إنشاء وترحيل الفواتير والسندات والمصروفات"),
+    MANAGE_MANUFACTURING("إدارة التصنيع وقوائم المواد وأوامر الإنتاج"),
+    MANAGE_FIXED_ASSETS("إدارة الأصول الثابتة والإهلاك والاستبعاد"),
+    VIEW_FINANCIAL_REPORTS("عرض وطباعة وتصدير التقارير المالية"),
+    USE_AI_ADVISOR("استخدام المساعد المالي الذكي وفحص الملفات"),
+    BACKUP_RESTORE("النسخ الاحتياطي والاستعادة"),
+    VIEW_AUDIT_LOG("عرض سجل التدقيق"),
+    MANAGE_USERS("إدارة المستخدمين والصلاحيات")
+}
+
 enum class UserRole(val labelAr: String, val permissions: Set<Permission>) {
     ADMIN(
         labelAr = "مدير النظام",
@@ -127,6 +154,12 @@ enum class UserRole(val labelAr: String, val permissions: Set<Permission>) {
             Permission.REVERSE_JOURNAL,
             Permission.MANAGE_FISCAL_PERIODS,
             Permission.MANAGE_EXCHANGE_RATES,
+            Permission.MANAGE_PARTIES_INVENTORY,
+            Permission.CREATE_INVOICES_VOUCHERS,
+            Permission.MANAGE_MANUFACTURING,
+            Permission.MANAGE_FIXED_ASSETS,
+            Permission.VIEW_FINANCIAL_REPORTS,
+            Permission.USE_AI_ADVISOR,
             Permission.VIEW_AUDIT_LOG,
             Permission.BACKUP_RESTORE
         )
@@ -135,28 +168,21 @@ enum class UserRole(val labelAr: String, val permissions: Set<Permission>) {
         labelAr = "محاسب",
         permissions = setOf(
             Permission.CREATE_JOURNAL,
-            Permission.POST_JOURNAL
+            Permission.POST_JOURNAL,
+            Permission.MANAGE_PARTIES_INVENTORY,
+            Permission.CREATE_INVOICES_VOUCHERS,
+            Permission.VIEW_FINANCIAL_REPORTS,
+            Permission.USE_AI_ADVISOR
         )
     ),
     AUDITOR(
         labelAr = "مراجع داخلي",
         permissions = setOf(
-            Permission.VIEW_AUDIT_LOG
+            Permission.VIEW_AUDIT_LOG,
+            Permission.VIEW_FINANCIAL_REPORTS,
+            Permission.USE_AI_ADVISOR
         )
     )
-}
-
-enum class Permission(val labelAr: String) {
-    MANAGE_COMPANY_SETUP("إدارة الشركات والفروع ومراكز التكلفة"),
-    MANAGE_CHART_OF_ACCOUNTS("إدارة شجرة الحسابات"),
-    CREATE_JOURNAL("إنشاء وتعديل مسودات القيود والمستندات"),
-    POST_JOURNAL("ترحيل القيود والمستندات"),
-    REVERSE_JOURNAL("إصدار قيود عكسية"),
-    MANAGE_FISCAL_PERIODS("إدارة وإقفال الفترات المالية"),
-    MANAGE_EXCHANGE_RATES("تحديث أسعار الصرف التاريخية"),
-    BACKUP_RESTORE("النسخ الاحتياطي والاستعادة"),
-    VIEW_AUDIT_LOG("عرض سجل التدقيق"),
-    MANAGE_USERS("إدارة المستخدمين والصلاحيات")
 }
 
 enum class AuditAction(val labelAr: String) {
@@ -168,10 +194,85 @@ enum class AuditAction(val labelAr: String) {
     REVERSE("قيد عكسي"),
     CLOSE_PERIOD("إقفال فترة"),
     REOPEN_PERIOD("إعادة فتح فترة"),
+    YEAR_CLOSE("إقفال سنة مالية"),
     BACKUP("نسخ احتياطي"),
     RESTORE("استعادة نسخة"),
     IMPORT("استيراد"),
     EXPORT("تصدير"),
     USER_SWITCH("تبديل مستخدم"),
+    LOGIN("تسجيل دخول"),
+    LOGIN_FAILED("فشل تسجيل دخول"),
+    DEPRECIATION("تشغيل إهلاك"),
+    DISPOSAL("بيع / استبعاد أصل"),
+    PRODUCTION("عملية تصنيع"),
+    STOCK_MOVEMENT("حركة مخزنية"),
     PERMISSION_DENIED("رفض صلاحية")
+}
+
+enum class PartyType(val labelAr: String) {
+    CUSTOMER("عميل"),
+    SUPPLIER("مورد"),
+    BOTH("عميل ومورد")
+}
+
+enum class TreasuryType(val labelAr: String) {
+    CASHBOX("صندوق نقدي"),
+    BANK("حساب بنكي")
+}
+
+enum class VoucherType(val labelAr: String) {
+    RECEIPT("سند قبض"),
+    PAYMENT("سند صرف"),
+    TRANSFER("سند تحويل")
+}
+
+enum class PaymentMethod(val labelAr: String) {
+    CASH("نقدي"),
+    BANK_TRANSFER("بنكي / شبكة"),
+    CREDIT("آجل")
+}
+
+enum class InvoiceType(val labelAr: String) {
+    SALES("فاتورة مبيعات"),
+    SALES_RETURN("مرتجع مبيعات"),
+    PURCHASE("فاتورة مشتريات"),
+    PURCHASE_RETURN("مرتجع مشتريات")
+}
+
+enum class ItemType(val labelAr: String) {
+    TRADING_GOOD("بضاعة تجارية"),
+    FINISHED_GOOD("منتج تام الصنع"),
+    RAW_MATERIAL("مادة خام"),
+    SERVICE("خدمة")
+}
+
+enum class StockMovementType(val labelAr: String, val isInbound: Boolean) {
+    PURCHASE_IN("توريد مشتريات", true),
+    SALE_OUT("صرف مبيعات", false),
+    SALES_RETURN_IN("مرتجع مبيعات وارد", true),
+    PURCHASE_RETURN_OUT("مرتجع مشتريات صادر", false),
+    TRANSFER_OUT("تحويل صادر", false),
+    TRANSFER_IN("تحويل وارد", true),
+    ADJUSTMENT_IN("تسوية جرد بالزيادة", true),
+    ADJUSTMENT_OUT("تسوية جرد بالعجز", false),
+    PRODUCTION_ISSUE("صرف مواد للتصنيع", false),
+    PRODUCTION_RECEIPT("توريد منتج تام", true)
+}
+
+enum class ProductionStatus(val labelAr: String) {
+    DRAFT("مسودة"),
+    RELEASED("قيد التصنيع"),
+    COMPLETED("مكتمل ومرحل"),
+    CANCELLED("ملغى")
+}
+
+enum class DepreciationMethod(val labelAr: String) {
+    STRAIGHT_LINE("القسط الثابت"),
+    DECLINING_BALANCE("القسط المتناقص")
+}
+
+enum class FixedAssetStatus(val labelAr: String) {
+    ACTIVE("نشط"),
+    FULLY_DEPRECIATED("مهلك بالكامل"),
+    DISPOSED("مستبعد / مباع")
 }

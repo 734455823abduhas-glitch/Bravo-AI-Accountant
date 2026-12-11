@@ -1,5 +1,7 @@
 package com.example.ui
 
+import android.content.Intent
+import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -10,22 +12,25 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AccountTree
-import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.Dashboard
-import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.AccountTree
-import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.Dashboard
-import androidx.compose.material.icons.outlined.ReceiptLong
+import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -36,6 +41,9 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -61,6 +69,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.core.date.DateUtils
@@ -69,13 +78,18 @@ import com.example.ui.components.StatusPill
 import com.example.ui.screens.AdminScreen
 import com.example.ui.screens.ChartOfAccountsScreen
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.InventoryAndMfgScreen
 import com.example.ui.screens.JournalsScreen
+import com.example.ui.screens.LoginLockScreen
+import com.example.ui.screens.OperationsScreen
 import com.example.ui.screens.ReportsScreen
 import com.example.ui.theme.CrimsonAccent
 import com.example.ui.theme.NavyPrimary
 import com.example.ui.theme.PureWhite
 import com.example.ui.viewmodel.BravoViewModel
+import com.example.ui.viewmodel.ReportKind
 import kotlinx.coroutines.launch
+import java.io.File
 
 enum class AppDestination(
     val labelAr: String,
@@ -84,10 +98,11 @@ enum class AppDestination(
     val testTag: String
 ) {
     DASHBOARD("الرئيسية", Icons.Filled.Dashboard, Icons.Outlined.Dashboard, "nav_dashboard"),
-    ACCOUNTS("الشجرة", Icons.Filled.AccountTree, Icons.Outlined.AccountTree, "nav_accounts"),
-    JOURNALS("القيود", Icons.Filled.ReceiptLong, Icons.Outlined.ReceiptLong, "nav_journals"),
-    REPORTS("الميزان", Icons.Filled.Assessment, Icons.Outlined.Assessment, "nav_reports"),
-    ADMIN("النظام", Icons.Filled.AdminPanelSettings, Icons.Outlined.AdminPanelSettings, "nav_admin")
+    OPERATIONS("العمليات", Icons.Filled.AccountBalanceWallet, Icons.Outlined.AccountBalanceWallet, "nav_operations"),
+    SUPPLY("المخزون", Icons.Filled.Inventory2, Icons.Outlined.Inventory2, "nav_supply"),
+    ACCOUNTING("المحاسبة", Icons.Filled.AccountTree, Icons.Outlined.AccountTree, "nav_accounting"),
+    REPORTS("التقارير", Icons.Filled.Assessment, Icons.Outlined.Assessment, "nav_reports"),
+    ADMIN("النظام", Icons.Filled.Settings, Icons.Filled.Settings, "nav_admin")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -101,78 +116,83 @@ fun BravoAppShell(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var currentDestination by remember { mutableStateOf(AppDestination.DASHBOARD) }
+    var showJournalsSubTab by remember { mutableStateOf(false) }
     var openJournalComposer by remember { mutableStateOf(false) }
     var showContextDialog by remember { mutableStateOf(false) }
+    var pendingExportKind by remember { mutableStateOf(ReportKind.TRIAL_BALANCE) }
 
-    // SAF Launchers for Zero-Permission Backup / Restore / CSV Export
-    val backupExportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/json")
-    ) { uri ->
+    val backupExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) {
             scope.launch {
-                val res = viewModel.exportBackupJson()
-                res.onSuccess { json ->
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(json.toByteArray(Charsets.UTF_8))
-                    }
+                viewModel.exportBackupJson().onSuccess { json ->
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
                 }
             }
         }
     }
 
-    val backupRestoreLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
+    val backupRestoreLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             scope.launch {
-                val raw = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
-                    it.readText()
-                }
-                if (!raw.isNullOrBlank()) {
-                    viewModel.restoreBackupJson(raw)
-                }
+                val raw = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                if (!raw.isNullOrBlank()) viewModel.restoreBackupJson(raw)
             }
         }
     }
 
-    val csvExportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("text/csv")
+    val csvExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        if (uri != null) {
+            viewModel.buildTrialBalanceCsv()?.let { csv ->
+                context.contentResolver.openOutputStream(uri)?.use { it.write(csv.toByteArray(Charsets.UTF_8)) }
+            }
+        }
+    }
+
+    val pdfExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+        if (uri != null) {
+            viewModel.exportReportPdfBytes(pendingExportKind)?.let { bytes ->
+                context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+            }
+        }
+    }
+
+    val xlsxExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     ) { uri ->
         if (uri != null) {
-            val csv = viewModel.buildTrialBalanceCsv()
-            if (csv != null) {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(csv.toByteArray(Charsets.UTF_8))
-                }
+            viewModel.exportReportXlsxBytes(pendingExportKind)?.let { bytes ->
+                context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
             }
         }
     }
 
     val coaExcelExportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val res = viewModel.exportCoaExcel()
-                res.onSuccess { bytes ->
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(bytes)
-                    }
+                viewModel.exportCoaExcel().onSuccess { bytes ->
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
                 }
             }
         }
     }
 
-    val coaExcelImportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
+    val coaExcelImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             scope.launch {
                 val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                if (bytes != null && bytes.isNotEmpty()) {
-                    viewModel.importCoaExcel(bytes)
-                }
+                if (bytes != null && bytes.isNotEmpty()) viewModel.importCoaExcel(bytes)
             }
+        }
+    }
+
+    val aiFileInspectLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            } ?: uri.lastPathSegment ?: "document.xlsx"
+            viewModel.inspectPickedFile(uri, name)
         }
     }
 
@@ -184,212 +204,293 @@ fun BravoAppShell(
         }
     }
 
-    BackHandler(enabled = currentDestination != AppDestination.DASHBOARD) {
+    BackHandler(enabled = currentDestination != AppDestination.DASHBOARD && state.isSessionUnlocked) {
         currentDestination = AppDestination.DASHBOARD
     }
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val isExpanded = maxWidth >= 600.dp
+        if (state.isLoading) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = NavyPrimary)
+            }
+        } else if (!state.isSessionUnlocked) {
+            LoginLockScreen(
+                users = state.users,
+                errorMessage = if (state.isErrorSnackbar) state.snackbarMessage else null,
+                onLogin = viewModel::loginWithPin
+            )
+        } else {
+            val mobileNavItems = listOf(
+                AppDestination.DASHBOARD,
+                AppDestination.OPERATIONS,
+                AppDestination.SUPPLY,
+                AppDestination.ACCOUNTING,
+                AppDestination.REPORTS
+            )
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val isExpanded = maxWidth >= 600.dp
 
-            Scaffold(
-                topBar = {
-                    TopAppBar(
-                        colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = NavyPrimary,
-                            titleContentColor = PureWhite,
-                            actionIconContentColor = PureWhite
-                        ),
-                        title = {
-                            Column {
-                                Text(
-                                    text = "Bravo AI Accountant",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${state.activeCompany?.nameAr ?: "..."} • ${state.activeBranch?.nameAr ?: ""}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = PureWhite.copy(alpha = 0.8f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                Scaffold(
+                    topBar = {
+                        TopAppBar(
+                            colors = TopAppBarDefaults.topAppBarColors(
+                                containerColor = NavyPrimary,
+                                titleContentColor = PureWhite,
+                                actionIconContentColor = PureWhite
+                            ),
+                            title = {
+                                Column {
+                                    Text(
+                                        text = "Bravo AI Accountant",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${state.activeCompany?.nameAr ?: "..."} • ${state.activeBranch?.nameAr ?: ""}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = PureWhite.copy(alpha = 0.8f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            },
+                            actions = {
+                                state.activeUser?.let { u ->
+                                    StatusPill(u.role.labelAr, CrimsonAccent, PureWhite)
+                                }
+                                IconButton(
+                                    onClick = { showContextDialog = true },
+                                    modifier = Modifier.testTag("switch_context_btn")
+                                ) {
+                                    Icon(Icons.Default.SwapHoriz, contentDescription = "تبديل الشركة أو المستخدم")
+                                }
+                                IconButton(
+                                    onClick = { currentDestination = AppDestination.ADMIN },
+                                    modifier = Modifier.testTag("nav_admin")
+                                ) {
+                                    Icon(Icons.Default.Settings, contentDescription = "إدارة النظام")
+                                }
+                                IconButton(
+                                    onClick = { viewModel.lockSession() },
+                                    modifier = Modifier.testTag("lock_session_btn")
+                                ) {
+                                    Icon(Icons.Default.Lock, contentDescription = "قفل الجلسة")
+                                }
                             }
-                        },
-                        actions = {
-                            state.activeUser?.let { u ->
-                                StatusPill(
-                                    label = u.role.labelAr,
-                                    containerColor = CrimsonAccent,
-                                    contentColor = PureWhite
-                                )
-                            }
-                            Spacer(Modifier.width(4.dp))
-                            IconButton(
-                                onClick = { showContextDialog = true },
-                                modifier = Modifier.testTag("switch_context_btn")
-                            ) {
-                                Icon(Icons.Default.SwapHoriz, contentDescription = "تبديل الشركة أو المستخدم")
-                            }
-                        }
-                    )
-                },
-                bottomBar = {
-                    if (!isExpanded) {
-                        NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            windowInsets = WindowInsets.navigationBars
-                        ) {
-                            AppDestination.entries.forEach { dest ->
-                                val selected = currentDestination == dest
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = { currentDestination = dest },
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                            contentDescription = dest.labelAr
-                                        )
-                                    },
-                                    label = { Text(dest.labelAr, maxLines = 1) },
-                                    modifier = Modifier.testTag(dest.testTag)
-                                )
-                            }
-                        }
-                    }
-                },
-                snackbarHost = {
-                    SnackbarHost(snackbarHostState) { data ->
-                        Snackbar(
-                            snackbarData = data,
-                            containerColor = if (state.isErrorSnackbar) CrimsonAccent else NavyPrimary,
-                            contentColor = PureWhite
                         )
-                    }
-                }
-            ) { innerPadding ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                ) {
-                    if (isExpanded) {
-                        NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
-                            AppDestination.entries.forEach { dest ->
-                                val selected = currentDestination == dest
-                                NavigationRailItem(
-                                    selected = selected,
-                                    onClick = { currentDestination = dest },
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                            contentDescription = dest.labelAr
-                                        )
-                                    },
-                                    label = { Text(dest.labelAr) },
-                                    modifier = Modifier.testTag(dest.testTag)
-                                )
+                    },
+                    bottomBar = {
+                        if (!isExpanded) {
+                            NavigationBar(
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                windowInsets = WindowInsets.navigationBars
+                            ) {
+                                mobileNavItems.forEach { dest ->
+                                    val selected = currentDestination == dest
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = { currentDestination = dest },
+                                        icon = {
+                                            Icon(
+                                                imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                contentDescription = dest.labelAr
+                                            )
+                                        },
+                                        label = { Text(dest.labelAr, maxLines = 1) },
+                                        modifier = Modifier.testTag(dest.testTag)
+                                    )
+                                }
                             }
                         }
+                    },
+                    snackbarHost = {
+                        SnackbarHost(snackbarHostState) { data ->
+                            Snackbar(
+                                snackbarData = data,
+                                containerColor = if (state.isErrorSnackbar) CrimsonAccent else NavyPrimary,
+                                contentColor = PureWhite
+                            )
+                        }
                     }
-
-                    Surface(
-                        color = MaterialTheme.colorScheme.background,
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        if (state.isLoading) {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(color = NavyPrimary)
+                ) { innerPadding ->
+                    Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                        if (isExpanded) {
+                            NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
+                                AppDestination.entries.forEach { dest ->
+                                    val selected = currentDestination == dest
+                                    NavigationRailItem(
+                                        selected = selected,
+                                        onClick = { currentDestination = dest },
+                                        icon = { Icon(if (selected) dest.selectedIcon else dest.unselectedIcon, contentDescription = dest.labelAr) },
+                                        label = { Text(dest.labelAr) },
+                                        modifier = Modifier.testTag(dest.testTag)
+                                    )
+                                }
                             }
-                        } else {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.TopCenter
-                            ) {
+                        }
+
+                        Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                                 Box(modifier = Modifier.widthIn(max = 960.dp).fillMaxSize()) {
                                     when (currentDestination) {
                                         AppDestination.DASHBOARD -> DashboardScreen(
                                             state = state,
                                             onNavigateToNewJournal = {
                                                 openJournalComposer = true
-                                                currentDestination = AppDestination.JOURNALS
+                                                showJournalsSubTab = true
+                                                currentDestination = AppDestination.ACCOUNTING
                                             },
-                                            onNavigateToAccounts = { currentDestination = AppDestination.ACCOUNTS },
+                                            onNavigateToOperations = { currentDestination = AppDestination.OPERATIONS },
+                                            onNavigateToSupply = { currentDestination = AppDestination.SUPPLY },
+                                            onNavigateToAccounts = {
+                                                showJournalsSubTab = false
+                                                currentDestination = AppDestination.ACCOUNTING
+                                            },
                                             onNavigateToReports = {
-                                                viewModel.refreshTrialBalance()
+                                                viewModel.refreshAllReports()
                                                 currentDestination = AppDestination.REPORTS
                                             },
                                             onNavigateToAdmin = { currentDestination = AppDestination.ADMIN }
                                         )
-                                        AppDestination.ACCOUNTS -> ChartOfAccountsScreen(
+                                        AppDestination.OPERATIONS -> OperationsScreen(
                                             state = state,
-                                            onSuggestNextCode = viewModel::suggestNextAccountCode,
-                                            onCreateAccount = viewModel::createAccount,
-                                            onUpdateAccount = viewModel::updateAccount,
-                                            onToggleActive = viewModel::toggleAccountActive,
-                                            onDeleteAccount = viewModel::deleteAccount,
-                                            onOpenStatement = { acc ->
-                                                viewModel.loadAccountStatement(acc)
-                                                currentDestination = AppDestination.REPORTS
-                                            },
-                                            onExportCoaExcel = {
-                                                val fileName = "Bravo_ChartOfAccounts_${DateUtils.formatDate(System.currentTimeMillis())}.xlsx"
-                                                coaExcelExportLauncher.launch(fileName)
-                                            },
-                                            onImportCoaExcel = {
-                                                coaExcelImportLauncher.launch(
-                                                    arrayOf(
-                                                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                                        "text/csv",
-                                                        "text/comma-separated-values",
-                                                        "*/*"
-                                                    )
+                                            onCreateInvoice = viewModel::createAndPostInvoice,
+                                            onCreateTax = viewModel::createTax,
+                                            onCreateTreasury = viewModel::createTreasuryAccount,
+                                            onCreateVoucher = viewModel::createVoucher,
+                                            onToggleReconcile = viewModel::toggleBankReconciliation,
+                                            onCreateParty = viewModel::createParty
+                                        )
+                                        AppDestination.SUPPLY -> InventoryAndMfgScreen(
+                                            state = state,
+                                            onCreateWarehouse = viewModel::createWarehouse,
+                                            onCreateItem = viewModel::createInventoryItem,
+                                            onTransferStock = viewModel::transferStock,
+                                            onPostAdjustment = viewModel::postStockAdjustment,
+                                            onCreateBom = viewModel::createBom,
+                                            onCreateProductionOrder = viewModel::createProductionOrder,
+                                            onReleaseProductionOrder = viewModel::releaseProductionOrder,
+                                            onCompleteProductionOrder = viewModel::completeProductionOrder,
+                                            onRegisterAsset = viewModel::registerFixedAsset,
+                                            onRunDepreciation = viewModel::runMonthlyDepreciation,
+                                            onDisposeAsset = viewModel::disposeFixedAsset
+                                        )
+                                        AppDestination.ACCOUNTING -> Column(modifier = Modifier.fillMaxSize()) {
+                                            SingleChoiceSegmentedButtonRow(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                                            ) {
+                                                SegmentedButton(
+                                                    selected = !showJournalsSubTab,
+                                                    onClick = { showJournalsSubTab = false },
+                                                    shape = SegmentedButtonDefaults.itemShape(0, 2),
+                                                    modifier = Modifier.testTag("nav_accounts")
+                                                ) { Text("شجرة الحسابات والأرصدة") }
+                                                SegmentedButton(
+                                                    selected = showJournalsSubTab,
+                                                    onClick = { showJournalsSubTab = true },
+                                                    shape = SegmentedButtonDefaults.itemShape(1, 2),
+                                                    modifier = Modifier.testTag("nav_journals")
+                                                ) { Text("القيود اليومية والتقييم") }
+                                            }
+                                            if (!showJournalsSubTab) {
+                                                ChartOfAccountsScreen(
+                                                    state = state,
+                                                    onSuggestNextCode = viewModel::suggestNextAccountCode,
+                                                    onCreateAccount = viewModel::createAccount,
+                                                    onUpdateAccount = viewModel::updateAccount,
+                                                    onToggleActive = viewModel::toggleAccountActive,
+                                                    onDeleteAccount = viewModel::deleteAccount,
+                                                    onOpenStatement = { acc ->
+                                                        viewModel.loadAccountStatement(acc)
+                                                        currentDestination = AppDestination.REPORTS
+                                                    },
+                                                    onExportCoaExcel = {
+                                                        coaExcelExportLauncher.launch("Bravo_COA_${DateUtils.formatDate(System.currentTimeMillis())}.xlsx")
+                                                    },
+                                                    onImportCoaExcel = {
+                                                        coaExcelImportLauncher.launch(arrayOf("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "text/csv", "*/*"))
+                                                    },
+                                                    onLookupHistoricalRate = viewModel::lookupHistoricalRate,
+                                                    onSaveOpeningDraft = viewModel::saveOpeningBalanceDraft,
+                                                    onApproveOpeningBalance = viewModel::approveOpeningBalance,
+                                                    onDeleteOpeningDraft = viewModel::deleteOpeningBalanceDraft,
+                                                    onUpsertMapping = viewModel::upsertAccountMapping,
+                                                    onToggleMappingActive = viewModel::toggleAccountMappingActive,
+                                                    onDeleteMapping = viewModel::deleteAccountMapping
                                                 )
-                                            },
-                                            onLookupHistoricalRate = viewModel::lookupHistoricalRate,
-                                            onSaveOpeningDraft = viewModel::saveOpeningBalanceDraft,
-                                            onApproveOpeningBalance = viewModel::approveOpeningBalance,
-                                            onDeleteOpeningDraft = viewModel::deleteOpeningBalanceDraft,
-                                            onUpsertMapping = viewModel::upsertAccountMapping,
-                                            onToggleMappingActive = viewModel::toggleAccountMappingActive,
-                                            onDeleteMapping = viewModel::deleteAccountMapping
-                                        )
-                                        AppDestination.JOURNALS -> JournalsScreen(
-                                            state = state,
-                                            openComposerImmediately = openJournalComposer,
-                                            onComposerOpenedConsumed = { openJournalComposer = false },
-                                            onLookupHistoricalRate = viewModel::lookupHistoricalRate,
-                                            onCreateEntry = viewModel::createJournalEntry,
-                                            onPostEntry = viewModel::postEntry,
-                                            onDeleteDraft = viewModel::deleteDraftEntry,
-                                            onReverseEntry = viewModel::reverseEntry
-                                        )
+                                            } else {
+                                                JournalsScreen(
+                                                    state = state,
+                                                    openComposerImmediately = openJournalComposer,
+                                                    onComposerOpenedConsumed = { openJournalComposer = false },
+                                                    onLookupHistoricalRate = viewModel::lookupHistoricalRate,
+                                                    onCreateEntry = viewModel::createJournalEntry,
+                                                    onPostEntry = viewModel::postEntry,
+                                                    onDeleteDraft = viewModel::deleteDraftEntry,
+                                                    onReverseEntry = viewModel::reverseEntry,
+                                                    onPostFxRevaluation = viewModel::postFxRevaluation
+                                                )
+                                            }
+                                        }
                                         AppDestination.REPORTS -> ReportsScreen(
                                             state = state,
-                                            onRefreshTrialBalance = { viewModel.refreshTrialBalance() },
+                                            onRefreshAllReports = { viewModel.refreshAllReports() },
+                                            onExportPdf = { kind ->
+                                                pendingExportKind = kind
+                                                pdfExportLauncher.launch("Bravo_${kind.name}_${DateUtils.formatDate(System.currentTimeMillis())}.pdf")
+                                            },
+                                            onExportXlsx = { kind ->
+                                                pendingExportKind = kind
+                                                xlsxExportLauncher.launch("Bravo_${kind.name}_${DateUtils.formatDate(System.currentTimeMillis())}.xlsx")
+                                            },
+                                            onPrintReport = { kind -> viewModel.printReport(context, kind) },
+                                            onSharePdf = { kind ->
+                                                val bytes = viewModel.exportReportPdfBytes(kind)
+                                                if (bytes != null) {
+                                                    val dir = File(context.cacheDir, "reports").apply { mkdirs() }
+                                                    val outFile = File(dir, "Bravo_${kind.name}.pdf").apply { writeBytes(bytes) }
+                                                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+                                                    val intent = Intent(Intent.ACTION_SEND).apply {
+                                                        type = "application/pdf"
+                                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                    }
+                                                    context.startActivity(Intent.createChooser(intent, "مشاركة ${kind.titleAr}"))
+                                                }
+                                            },
                                             onExportCsv = {
-                                                val fileName = "Bravo_TrialBalance_${DateUtils.formatDate(System.currentTimeMillis())}.csv"
-                                                csvExportLauncher.launch(fileName)
+                                                csvExportLauncher.launch("Bravo_TrialBalance_${DateUtils.formatDate(System.currentTimeMillis())}.csv")
                                             },
                                             onOpenAccountStatement = viewModel::loadAccountStatement,
-                                            onDismissStatement = viewModel::clearAccountStatement
+                                            onDismissStatement = viewModel::clearAccountStatement,
+                                            onRunAiAudit = viewModel::runAiAudit,
+                                            onCreateDraftFromSuggestion = viewModel::createDraftFromAiSuggestion,
+                                            onPickFileToInspect = {
+                                                aiFileInspectLauncher.launch(arrayOf("application/pdf", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "text/csv", "*/*"))
+                                            }
                                         )
                                         AppDestination.ADMIN -> AdminScreen(
                                             state = state,
                                             onCreateCompany = viewModel::createCompany,
                                             onCreateBranch = viewModel::createBranch,
                                             onCreateCostCenter = viewModel::createCostCenter,
+                                            onUpdateSettings = viewModel::updateCompanySettings,
                                             onSelectCompany = viewModel::switchCompany,
                                             onSelectBranch = viewModel::switchBranch,
                                             onSelectUser = viewModel::switchUser,
+                                            onCreateUser = viewModel::createUser,
+                                            onUpdateUserPermissions = viewModel::updateUserPermissions,
+                                            onChangeOwnPin = viewModel::changeOwnPin,
                                             onAddExchangeRate = viewModel::addExchangeRate,
                                             onClosePeriod = viewModel::closeFiscalPeriod,
                                             onReopenPeriod = viewModel::reopenFiscalPeriod,
+                                            onCloseFiscalYear = viewModel::closeFiscalYear,
                                             onTriggerBackup = {
-                                                val fileName = "Bravo_Backup_${DateUtils.formatDate(System.currentTimeMillis())}.json"
-                                                backupExportLauncher.launch(fileName)
+                                                backupExportLauncher.launch("Bravo_Backup_v3_${DateUtils.formatDate(System.currentTimeMillis())}.json")
                                             },
                                             onTriggerRestore = {
                                                 backupRestoreLauncher.launch(arrayOf("application/json", "*/*"))
@@ -402,21 +503,21 @@ fun BravoAppShell(
                     }
                 }
             }
-        }
 
-        if (showContextDialog) {
-            ContextSwitcherDialog(
-                companies = state.companies,
-                activeCompany = state.activeCompany,
-                branches = state.branches,
-                activeBranch = state.activeBranch,
-                users = state.users,
-                activeUser = state.activeUser,
-                onSelectCompany = viewModel::switchCompany,
-                onSelectBranch = viewModel::switchBranch,
-                onSelectUser = viewModel::switchUser,
-                onDismiss = { showContextDialog = false }
-            )
+            if (showContextDialog) {
+                ContextSwitcherDialog(
+                    companies = state.companies,
+                    activeCompany = state.activeCompany,
+                    branches = state.branches,
+                    activeBranch = state.activeBranch,
+                    users = state.users,
+                    activeUser = state.activeUser,
+                    onSelectCompany = viewModel::switchCompany,
+                    onSelectBranch = viewModel::switchBranch,
+                    onSelectUser = viewModel::switchUser,
+                    onDismiss = { showContextDialog = false }
+                )
+            }
         }
     }
 }

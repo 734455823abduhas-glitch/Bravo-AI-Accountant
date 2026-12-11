@@ -9,12 +9,16 @@ import com.example.data.local.entity.AccountMappingEntity
 import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.BranchEntity
 import com.example.data.local.entity.CompanyEntity
+import com.example.data.local.entity.CompanySettingEntity
 import com.example.data.local.entity.CostCenterEntity
 import com.example.data.local.entity.CurrencyEntity
 import com.example.data.local.entity.ExchangeRateEntity
 import com.example.data.local.entity.FiscalPeriodEntity
 import com.example.data.local.entity.FiscalYearEntity
+import com.example.data.local.entity.TaxEntity
+import com.example.data.local.entity.TreasuryAccountEntity
 import com.example.data.local.entity.UserEntity
+import com.example.data.local.entity.WarehouseEntity
 import com.example.data.local.enums.AccountClassification
 import com.example.data.local.enums.AccountType
 import com.example.data.local.enums.ActivityType
@@ -23,12 +27,15 @@ import com.example.data.local.enums.FiscalStatus
 import com.example.data.local.enums.LinkEntityType
 import com.example.data.local.enums.LinkRole
 import com.example.data.local.enums.NormalBalance
+import com.example.data.local.enums.TreasuryType
 import com.example.data.local.enums.UserRole
+import java.math.BigDecimal
 
 /**
  * Seeds foundational ERP configuration (currencies, RBAC users, default company,
  * 12-month fiscal year, comprehensive multi-level hierarchical Chart of Accounts,
- * and default subledger account mappings) atomically on first launch.
+ * default subledger mappings, warehouses, treasury accounts, taxes, and settings)
+ * atomically without posting any financial vouchers on initial boot.
  */
 class DatabaseSeeder(private val db: BravoAccountingDatabase) {
 
@@ -36,11 +43,8 @@ class DatabaseSeeder(private val db: BravoAccountingDatabase) {
         db.withTransaction {
             val existingCompanies = db.organizationDao().getAllCompanies()
             if (existingCompanies.isNotEmpty()) {
-                // Ensure newly added Phase 2 mappings exist after v1 -> v2 migration
                 existingCompanies.forEach { company ->
-                    if (db.accountMappingDao().getMappingsForCompany(company.id).isEmpty()) {
-                        seedDefaultAccountMappings(company.id)
-                    }
+                    ensureExtendedErpDefaults(company.id)
                 }
                 return@withTransaction
             }
@@ -205,9 +209,9 @@ class DatabaseSeeder(private val db: BravoAccountingDatabase) {
                 )
             }
 
-            // 7. Standard Multi-Level ERP Chart of Accounts + Default Account Links
+            // 7. Standard Multi-Level ERP Chart of Accounts + Default ERP Operational Structures
             seedDefaultChartOfAccounts(companyId)
-            seedDefaultAccountMappings(companyId)
+            ensureExtendedErpDefaults(companyId)
 
             db.securityDao().insertAuditLog(
                 AuditLogEntity(
@@ -217,10 +221,166 @@ class DatabaseSeeder(private val db: BravoAccountingDatabase) {
                     action = AuditAction.CREATE,
                     entityType = "SystemInit",
                     entityId = companyId.toString(),
-                    summaryAr = "تهيئة النظام المحاسبي الأساسي وشجرة الحسابات القياسية والربط المحاسبي للسنة $currentYear"
+                    summaryAr = "تهيئة النظام المحاسبي المتكامل Bravo ERP للسنة $currentYear"
                 )
             )
         }
+    }
+
+    suspend fun ensureExtendedErpDefaults(companyId: Long) {
+        ensureExtendedChartAccounts(companyId)
+        if (db.accountMappingDao().getMappingsForCompany(companyId).isEmpty()) {
+            seedDefaultAccountMappings(companyId)
+        }
+        if (db.inventoryDao().getCompanySetting(companyId) == null) {
+            db.inventoryDao().upsertCompanySetting(
+                CompanySettingEntity(companyId = companyId)
+            )
+        }
+
+        val accountsByCode = db.accountDao().getAccountsForCompany(companyId).associateBy { it.code }
+        val mainBranchId = db.organizationDao().getAllBranches()
+            .firstOrNull { it.companyId == companyId && it.isMain }?.id
+            ?: db.organizationDao().getAllBranches().firstOrNull { it.companyId == companyId }?.id
+            ?: return
+        val baseCurrency = db.organizationDao().getCompanyById(companyId)?.baseCurrencyCode ?: "SAR"
+
+        if (db.commercialDao().getTaxesForCompany(companyId).isEmpty()) {
+            val vatOut = accountsByCode["210201"]?.id
+            val vatIn = accountsByCode["110501"]?.id
+            db.commercialDao().insertTax(
+                TaxEntity(
+                    companyId = companyId,
+                    code = "VAT-15",
+                    nameAr = "ضريبة القيمة المضافة 15%",
+                    ratePercent = DecimalMath.scaleAmount(BigDecimal("15.00")),
+                    outputAccountId = vatOut,
+                    inputAccountId = vatIn,
+                    isDefault = true
+                )
+            )
+            db.commercialDao().insertTax(
+                TaxEntity(
+                    companyId = companyId,
+                    code = "VAT-0",
+                    nameAr = "خاضع بنسبة 0% / معفى",
+                    ratePercent = DecimalMath.ZERO,
+                    outputAccountId = vatOut,
+                    inputAccountId = vatIn,
+                    isDefault = false
+                )
+            )
+        }
+
+        if (db.inventoryDao().getWarehousesForCompany(companyId).isEmpty()) {
+            val finishedInv = accountsByCode["110401"]?.id
+            val rawInv = accountsByCode["110402"]?.id ?: finishedInv
+            val cogsAcc = accountsByCode["6101"]?.id
+            if (finishedInv != null && cogsAcc != null) {
+                db.inventoryDao().insertWarehouse(
+                    WarehouseEntity(
+                        companyId = companyId,
+                        branchId = mainBranchId,
+                        code = "WH-MAIN",
+                        nameAr = "المستودع الرئيسي (بضاعة جاهزة)",
+                        inventoryAccountId = finishedInv,
+                        cogsAccountId = cogsAcc,
+                        isDefault = true
+                    )
+                )
+            }
+            if (rawInv != null && cogsAcc != null) {
+                db.inventoryDao().insertWarehouse(
+                    WarehouseEntity(
+                        companyId = companyId,
+                        branchId = mainBranchId,
+                        code = "WH-RAW",
+                        nameAr = "مستودع المواد الخام",
+                        inventoryAccountId = rawInv,
+                        cogsAccountId = cogsAcc,
+                        isDefault = false
+                    )
+                )
+            }
+        }
+
+        if (db.partyTreasuryDao().getTreasuryForCompany(companyId).isEmpty()) {
+            accountsByCode["110101"]?.let { cashAcc ->
+                db.partyTreasuryDao().insertTreasuryAccount(
+                    TreasuryAccountEntity(
+                        companyId = companyId,
+                        branchId = mainBranchId,
+                        code = "CASH-MAIN",
+                        nameAr = "الصندوق الرئيسي",
+                        treasuryType = TreasuryType.CASHBOX,
+                        glAccountId = cashAcc.id,
+                        currencyCode = cashAcc.currencyCode ?: baseCurrency
+                    )
+                )
+            }
+            accountsByCode["110201"]?.let { bankAcc ->
+                db.partyTreasuryDao().insertTreasuryAccount(
+                    TreasuryAccountEntity(
+                        companyId = companyId,
+                        branchId = mainBranchId,
+                        code = "BANK-NCB",
+                        nameAr = "البنك الأهلي - الحساب الجاري",
+                        treasuryType = TreasuryType.BANK,
+                        glAccountId = bankAcc.id,
+                        currencyCode = bankAcc.currencyCode ?: baseCurrency,
+                        bankAccountNo = "100234567800"
+                    )
+                )
+            }
+        }
+    }
+
+    private suspend fun ensureExtendedChartAccounts(companyId: Long) {
+        val accountDao = db.accountDao()
+        suspend fun ensureChild(
+            parentCode: String,
+            code: String,
+            nameAr: String,
+            nameEn: String,
+            type: AccountType,
+            classification: AccountClassification,
+            isPostable: Boolean,
+            normalBalance: NormalBalance = type.defaultNormalBalance
+        ): AccountEntity? {
+            accountDao.getAccountByCode(companyId, code)?.let { return it }
+            val parent = accountDao.getAccountByCode(companyId, parentCode) ?: return null
+            if (parent.isPostable && accountDao.countJournalLines(parent.id) == 0) {
+                accountDao.updateAccount(parent.copy(isPostable = false))
+            }
+            val entity = AccountEntity(
+                companyId = companyId,
+                parentId = parent.id,
+                code = code,
+                path = "${parent.path}$code/",
+                level = parent.level + 1,
+                nameAr = nameAr,
+                nameEn = nameEn,
+                accountType = type,
+                classification = classification,
+                normalBalance = normalBalance,
+                isPostable = isPostable,
+                requireCostCenter = false,
+                isSystemAccount = true
+            )
+            val id = accountDao.insertAccount(entity)
+            return entity.copy(id = id)
+        }
+
+        // Note: NEVER touch 1101 children (so next auto-code stays 110103), NEVER touch 4101, NEVER touch 5290
+        ensureChild("1104", "110403", "مخزون تحت التشغيل (WIP)", "Work In Progress Inventory", AccountType.ASSET, AccountClassification.INVENTORY, true)
+        ensureChild("11", "1105", "الضرائب القابلة للاسترداد", "Recoverable Taxes", AccountType.ASSET, AccountClassification.CURRENT_ASSET, false)
+        ensureChild("1105", "110501", "ضريبة القيمة المضافة - مدخلات", "VAT Input Receivable", AccountType.ASSET, AccountClassification.CURRENT_ASSET, true)
+        ensureChild("41", "4102", "خصومات ومردودات المبيعات", "Sales Returns & Allowances", AccountType.REVENUE, AccountClassification.SALES_REVENUE, true, normalBalance = NormalBalance.DEBIT)
+        ensureChild("43", "4302", "أرباح فروق العملة", "Foreign Exchange Gains", AccountType.REVENUE, AccountClassification.OTHER_REVENUE, true)
+        ensureChild("43", "4303", "أرباح بيع واستبعاد أصول", "Gain on Asset Disposal", AccountType.REVENUE, AccountClassification.OTHER_REVENUE, true)
+        ensureChild("52", "5203", "خسائر فروق العملة", "Foreign Exchange Losses", AccountType.EXPENSE, AccountClassification.OPERATING_EXPENSE, true)
+        ensureChild("52", "5204", "فروق الجرد المخزني", "Inventory Count Variance", AccountType.EXPENSE, AccountClassification.OPERATING_EXPENSE, true)
+        ensureChild("52", "5205", "خسائر بيع واستبعاد أصول", "Loss on Asset Disposal", AccountType.EXPENSE, AccountClassification.OPERATING_EXPENSE, true)
     }
 
     suspend fun seedDefaultChartOfAccounts(companyId: Long) {
@@ -278,6 +438,10 @@ class DatabaseSeeder(private val db: BravoAccountingDatabase) {
         val inventoryGroup = addNode(currentAssets, "1104", "المخزون", "Inventory", AccountType.ASSET, AccountClassification.INVENTORY, false)
         addNode(inventoryGroup, "110401", "مخزون البضاعة الجاهزة", "Finished Goods Inventory", AccountType.ASSET, AccountClassification.INVENTORY, true)
         addNode(inventoryGroup, "110402", "مخزون المواد الخام", "Raw Materials Inventory", AccountType.ASSET, AccountClassification.INVENTORY, true)
+        addNode(inventoryGroup, "110403", "مخزون تحت التشغيل (WIP)", "Work In Progress Inventory", AccountType.ASSET, AccountClassification.INVENTORY, true)
+
+        val vatInputGroup = addNode(currentAssets, "1105", "الضرائب القابلة للاسترداد", "Recoverable Taxes", AccountType.ASSET, AccountClassification.CURRENT_ASSET, false)
+        addNode(vatInputGroup, "110501", "ضريبة القيمة المضافة - مدخلات", "VAT Input Receivable", AccountType.ASSET, AccountClassification.CURRENT_ASSET, true)
 
         val fixedAssets = addNode(assets, "12", "الأصول الثابتة", "Fixed Assets", AccountType.ASSET, AccountClassification.FIXED_ASSET, false)
         addNode(fixedAssets, "1201", "الأراضي والمباني", "Land & Buildings", AccountType.ASSET, AccountClassification.FIXED_ASSET, true)
@@ -325,12 +489,15 @@ class DatabaseSeeder(private val db: BravoAccountingDatabase) {
         val revenues = addNode(null, "4", "الإيرادات", "Revenues", AccountType.REVENUE, AccountClassification.GENERAL, false)
         val salesRev = addNode(revenues, "41", "المبيعات", "Sales", AccountType.REVENUE, AccountClassification.SALES_REVENUE, false)
         addNode(salesRev, "4101", "إيرادات المبيعات", "Sales Revenue", AccountType.REVENUE, AccountClassification.SALES_REVENUE, true)
+        addNode(salesRev, "4102", "خصومات ومردودات المبيعات", "Sales Returns & Allowances", AccountType.REVENUE, AccountClassification.SALES_REVENUE, true, normalBalance = NormalBalance.DEBIT)
 
         val serviceRev = addNode(revenues, "42", "إيرادات الخدمات", "Service Revenues", AccountType.REVENUE, AccountClassification.SERVICE_REVENUE, false)
         addNode(serviceRev, "4201", "إيرادات الخدمات والاستشارات", "Consulting & Service Revenue", AccountType.REVENUE, AccountClassification.SERVICE_REVENUE, true)
 
         val otherRev = addNode(revenues, "43", "الإيرادات الأخرى", "Other Revenues", AccountType.REVENUE, AccountClassification.OTHER_REVENUE, false)
         addNode(otherRev, "4301", "إيرادات متنوعة وأخرى", "Miscellaneous Other Revenues", AccountType.REVENUE, AccountClassification.OTHER_REVENUE, true)
+        addNode(otherRev, "4302", "أرباح فروق العملة", "Foreign Exchange Gains", AccountType.REVENUE, AccountClassification.OTHER_REVENUE, true)
+        addNode(otherRev, "4303", "أرباح بيع واستبعاد أصول", "Gain on Asset Disposal", AccountType.REVENUE, AccountClassification.OTHER_REVENUE, true)
 
         // 5. المصروفات (Expenses)
         val expenses = addNode(null, "5", "المصروفات", "Expenses", AccountType.EXPENSE, AccountClassification.GENERAL, false)
@@ -340,6 +507,9 @@ class DatabaseSeeder(private val db: BravoAccountingDatabase) {
         val opExp = addNode(expenses, "52", "المصروفات التشغيلية", "Operating Expenses", AccountType.EXPENSE, AccountClassification.OPERATING_EXPENSE, false)
         addNode(opExp, "5201", "الإيجارات والكهرباء والمرافق", "Rent & Utilities", AccountType.EXPENSE, AccountClassification.OPERATING_EXPENSE, true)
         addNode(opExp, "5202", "مصروف الإهلاك والصيانة", "Depreciation & Maintenance", AccountType.EXPENSE, AccountClassification.OPERATING_EXPENSE, true)
+        addNode(opExp, "5203", "خسائر فروق العملة", "Foreign Exchange Losses", AccountType.EXPENSE, AccountClassification.OPERATING_EXPENSE, true)
+        addNode(opExp, "5204", "فروق الجرد المخزني", "Inventory Count Variance", AccountType.EXPENSE, AccountClassification.OPERATING_EXPENSE, true)
+        addNode(opExp, "5205", "خسائر بيع واستبعاد أصول", "Loss on Asset Disposal", AccountType.EXPENSE, AccountClassification.OPERATING_EXPENSE, true)
 
         val payrollExp = addNode(expenses, "53", "الرواتب والأجور", "Salaries & Wages", AccountType.EXPENSE, AccountClassification.PAYROLL_EXPENSE, false)
         addNode(payrollExp, "5301", "الرواتب والأجور والبدلات", "Salaries, Wages & Allowances", AccountType.EXPENSE, AccountClassification.PAYROLL_EXPENSE, true)
@@ -391,18 +561,12 @@ class DatabaseSeeder(private val db: BravoAccountingDatabase) {
             )
         }
 
-        // العملاء
         linkIfFound(LinkEntityType.CUSTOMER, LinkRole.PRIMARY_CONTROL, "CUST-DEFAULT", "حساب مراقبة العملاء العام", "110301", "ربط آلي لفواتير المبيعات الآجلة وسندات القبض")
-        // الموردون
         linkIfFound(LinkEntityType.SUPPLIER, LinkRole.PRIMARY_CONTROL, "SUP-DEFAULT", "حساب مراقبة الموردين العام", "210101", "ربط آلي لفواتير المشتريات الآجلة وسندات الصرف")
-        // الصناديق
         linkIfFound(LinkEntityType.CASHBOX, LinkRole.PRIMARY_CONTROL, "CASH-MAIN", "الصندوق الرئيسي للمنشأة", "110101", "الربط الافتراضي للمقبوضات والمدفوعات النقدية")
-        // البنوك
         linkIfFound(LinkEntityType.BANK, LinkRole.PRIMARY_CONTROL, "BANK-NCB", "حساب البنك الأهلي الجاري", "110201", "الربط الافتراضي للتحويلات والشيكات البنكية")
-        // المخزون
         linkIfFound(LinkEntityType.INVENTORY, LinkRole.PRIMARY_CONTROL, "WH-MAIN", "المستودع الرئيسي للبضاعة الجاهزة", "110401", "حساب أصل المخزون في المخزن الرئيسي")
         linkIfFound(LinkEntityType.INVENTORY, LinkRole.COST_OR_EXPENSE, "WH-MAIN", "المستودع الرئيسي للبضاعة الجاهزة", "6101", "حساب تكلفة المبيعات عند الصرف المخزني")
-        // الأصول الثابتة
         linkIfFound(LinkEntityType.FIXED_ASSET, LinkRole.PRIMARY_CONTROL, "FA-EQUIP", "مجموعة الأثاث والمعدات المكتبية", "1202", "حساب التكلفة التاريخية للأصل الثابت")
         linkIfFound(LinkEntityType.FIXED_ASSET, LinkRole.ACCUMULATED_DEPRECIATION, "FA-EQUIP", "مجموعة الأثاث والمعدات المكتبية", "1301", "حساب مجمع الإهلاك المتراكم للأصل")
         linkIfFound(LinkEntityType.FIXED_ASSET, LinkRole.COST_OR_EXPENSE, "FA-EQUIP", "مجموعة الأثاث والمعدات المكتبية", "5202", "حساب مصروف الإهلاك الدوري")

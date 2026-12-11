@@ -4,6 +4,7 @@ import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.example.data.local.enums.AuditAction
+import com.example.data.local.enums.Permission
 import com.example.data.local.enums.UserRole
 
 @Entity(
@@ -18,9 +19,18 @@ data class UserEntity(
     val fullNameAr: String,
     val role: UserRole,
     val pinHash: String,
+    val customPermissionsCsv: String? = null,
     val isActive: Boolean = true,
     val createdAt: Long = System.currentTimeMillis()
-)
+) {
+    fun effectivePermissions(): Set<Permission> {
+        val raw = customPermissionsCsv?.trim()
+        if (raw.isNullOrEmpty()) return role.permissions
+        return raw.split(",")
+            .mapNotNull { token -> runCatching { Permission.valueOf(token.trim()) }.getOrNull() }
+            .toSet()
+    }
+}
 
 @Entity(
     tableName = "audit_logs",

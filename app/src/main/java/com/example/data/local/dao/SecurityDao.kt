@@ -20,6 +20,9 @@ interface SecurityDao {
     @Query("SELECT * FROM users WHERE id = :id LIMIT 1")
     suspend fun getUserById(id: Long): UserEntity?
 
+    @Query("SELECT * FROM users WHERE LOWER(username) = LOWER(:username) LIMIT 1")
+    suspend fun getUserByUsername(username: String): UserEntity?
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertUser(user: UserEntity): Long
 
@@ -28,7 +31,7 @@ interface SecurityDao {
 
     // Append-only audit log (no update/delete methods exposed)
     @Query("SELECT * FROM audit_logs ORDER BY createdAt DESC, id DESC LIMIT :limit")
-    fun observeAuditLogs(limit: Int = 200): Flow<List<AuditLogEntity>>
+    fun observeAuditLogs(limit: Int = 300): Flow<List<AuditLogEntity>>
 
     @Query("SELECT * FROM audit_logs ORDER BY id ASC")
     suspend fun getAllAuditLogs(): List<AuditLogEntity>

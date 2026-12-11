@@ -17,8 +17,14 @@ interface FiscalDao {
     @Query("SELECT * FROM fiscal_years ORDER BY id ASC")
     suspend fun getAllFiscalYears(): List<FiscalYearEntity>
 
+    @Query("SELECT * FROM fiscal_years WHERE companyId = :companyId ORDER BY startDate ASC")
+    suspend fun getFiscalYearsForCompany(companyId: Long): List<FiscalYearEntity>
+
     @Query("SELECT * FROM fiscal_years WHERE id = :id LIMIT 1")
     suspend fun getFiscalYearById(id: Long): FiscalYearEntity?
+
+    @Query("SELECT * FROM fiscal_years WHERE companyId = :companyId AND code = :code LIMIT 1")
+    suspend fun getFiscalYearByCode(companyId: Long, code: String): FiscalYearEntity?
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertFiscalYear(fiscalYear: FiscalYearEntity): Long
@@ -28,6 +34,9 @@ interface FiscalDao {
 
     @Query("SELECT * FROM fiscal_periods WHERE fiscalYearId = :fiscalYearId ORDER BY periodNumber ASC")
     fun observePeriodsForYear(fiscalYearId: Long): Flow<List<FiscalPeriodEntity>>
+
+    @Query("SELECT * FROM fiscal_periods WHERE fiscalYearId = :fiscalYearId ORDER BY periodNumber ASC")
+    suspend fun getPeriodsForYear(fiscalYearId: Long): List<FiscalPeriodEntity>
 
     @Query("SELECT * FROM fiscal_periods WHERE companyId = :companyId ORDER BY startDate ASC")
     fun observePeriodsForCompany(companyId: Long): Flow<List<FiscalPeriodEntity>>

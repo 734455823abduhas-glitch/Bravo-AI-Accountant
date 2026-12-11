@@ -328,8 +328,8 @@ class ChartOfAccountsEngine(
             if (accountDao.countOpeningBalanceLines(accountId) > 0) {
                 throw AccountingException.AccountCannotBeDeleted("مرتبط بأرصدة افتتاحية")
             }
-            if (accountDao.countAccountMappings(accountId) > 0) {
-                throw AccountingException.AccountCannotBeDeleted("مرتبط بربط محاسبي (عملاء/موردين/صناديق/مخزون/أصول)")
+            if (accountDao.countAccountMappings(accountId) > 0 || accountDao.countOperationalReferences(accountId) > 0) {
+                throw AccountingException.AccountCannotBeDeleted("مرتبط بربط محاسبي (عملاء/موردين/صناديق/مخزون/ضرائب/أصول)")
             }
             accountDao.deleteAccountById(accountId)
             securityDao.insertAuditLog(

@@ -22,7 +22,8 @@ class PermissionGuard(private val securityDao: SecurityDao) {
             throw AccountingException.PermissionDenied(user.username, "حساب المستخدم موقوف")
         }
 
-        if (!user.role.permissions.contains(permission)) {
+        val granted = user.effectivePermissions()
+        if (!granted.contains(permission)) {
             securityDao.insertAuditLog(
                 AuditLogEntity(
                     companyId = companyId,

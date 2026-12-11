@@ -71,6 +71,8 @@ import java.math.BigDecimal
 fun DashboardScreen(
     state: BravoUiState,
     onNavigateToNewJournal: () -> Unit,
+    onNavigateToOperations: () -> Unit = {},
+    onNavigateToSupply: () -> Unit = {},
     onNavigateToAccounts: () -> Unit,
     onNavigateToReports: () -> Unit,
     onNavigateToAdmin: () -> Unit
@@ -299,24 +301,45 @@ fun DashboardScreen(
         }
 
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                QuickTile(
-                    title = "شجرة الحسابات",
-                    subtitle = "${summary.accountsCount} حساب هرمي",
-                    icon = Icons.Default.AccountTree,
-                    onClick = onNavigateToAccounts,
-                    modifier = Modifier.weight(1f)
-                )
-                QuickTile(
-                    title = "الفترات والنسخ",
-                    subtitle = "${state.activeUser?.role?.labelAr ?: "مدير"}",
-                    icon = Icons.Default.Security,
-                    onClick = onNavigateToAdmin,
-                    modifier = Modifier.weight(1f)
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    QuickTile(
+                        title = "المبيعات والخزينة",
+                        subtitle = "${state.invoices.size} فاتورة • ${state.vouchers.size} سند",
+                        icon = Icons.Default.ReceiptLong,
+                        onClick = onNavigateToOperations,
+                        modifier = Modifier.weight(1f)
+                    )
+                    QuickTile(
+                        title = "المخزون والتصنيع والأصول",
+                        subtitle = "${state.items.size} صنف • ${state.fixedAssets.size} أصل",
+                        icon = Icons.Default.AccountBalance,
+                        onClick = onNavigateToSupply,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    QuickTile(
+                        title = "شجرة الحسابات",
+                        subtitle = "${summary.accountsCount} حساب هرمي",
+                        icon = Icons.Default.AccountTree,
+                        onClick = onNavigateToAccounts,
+                        modifier = Modifier.weight(1f)
+                    )
+                    QuickTile(
+                        title = "الفترات والنسخ والإدارة",
+                        subtitle = state.activeUser?.role?.labelAr ?: "مدير",
+                        icon = Icons.Default.Security,
+                        onClick = onNavigateToAdmin,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
 

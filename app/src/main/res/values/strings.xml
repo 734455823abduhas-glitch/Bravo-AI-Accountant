@@ -1,10 +1,12 @@
 <resources>
     <string name="app_name">Bravo AI Accountant</string>
     <string name="app_subtitle_ar">نظام براڤو المحاسبي المتكامل والذكي</string>
-    <string name="nav_dashboard">لوحة القيادة</string>
+    <string name="nav_dashboard">الرئيسية</string>
+    <string name="nav_operations">العمليات</string>
+    <string name="nav_supply">المخزون والتصنيع</string>
     <string name="nav_accounts">شجرة الحسابات</string>
     <string name="nav_journals">القيود والمستندات</string>
-    <string name="nav_reports">التقارير والميزان</string>
+    <string name="nav_reports">التقارير والذكاء</string>
     <string name="nav_admin">الإدارة والنظام</string>
     <string name="action_save">حفظ</string>
     <string name="action_post">ترحيل القيد</string>

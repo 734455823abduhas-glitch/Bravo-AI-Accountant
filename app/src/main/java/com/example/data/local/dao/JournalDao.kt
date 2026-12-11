@@ -62,6 +62,10 @@ interface JournalDao {
     fun observeEntriesWithLines(companyId: Long): Flow<List<JournalEntryWithLines>>
 
     @Transaction
+    @Query("SELECT * FROM journal_entries WHERE companyId = :companyId ORDER BY entryDate ASC, id ASC")
+    suspend fun getEntriesWithLinesForCompany(companyId: Long): List<JournalEntryWithLines>
+
+    @Transaction
     @Query("SELECT * FROM journal_entries WHERE id = :entryId LIMIT 1")
     suspend fun getEntryWithLines(entryId: Long): JournalEntryWithLines?
 
@@ -84,6 +88,26 @@ interface JournalDao {
         """
     )
     suspend fun countEntriesInPeriodWithStatus(periodId: Long, status: EntryStatus): Int
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM journal_entries
+        WHERE fiscalYearId = :fiscalYearId AND status = :status
+        """
+    )
+    suspend fun countEntriesInYearWithStatus(fiscalYearId: Long, status: EntryStatus): Int
+
+    @Query(
+        """
+        SELECT jl.* FROM journal_lines jl
+        INNER JOIN journal_entries je ON jl.journalEntryId = je.id
+        WHERE je.companyId = :companyId
+          AND je.fiscalYearId = :fiscalYearId
+          AND je.status IN ('POSTED', 'REVERSED')
+        ORDER BY je.entryDate ASC, je.id ASC, jl.lineOrder ASC
+        """
+    )
+    suspend fun getPostedLinesInYear(companyId: Long, fiscalYearId: Long): List<JournalLineEntity>
 
     @Query(
         """

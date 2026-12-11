@@ -1,6 +1,9 @@
 package com.example.domain.engine
 
 import com.example.data.local.entity.AccountEntity
+import com.example.data.local.entity.FiscalYearEntity
+import com.example.data.local.entity.JournalEntryWithLines
+import com.example.data.local.entity.OpeningBalanceBatchWithLines
 import com.example.data.local.enums.AccountClassification
 import com.example.data.local.enums.AccountType
 import com.example.data.local.enums.DocumentType
@@ -156,4 +159,21 @@ data class DashboardSummary(
     val draftEntriesCount: Int,
     val accountsCount: Int,
     val isBooksBalanced: Boolean
+)
+
+data class FxRevaluationResult(
+    val accountId: Long,
+    val previousBaseValuation: BigDecimal,
+    val newBaseValuation: BigDecimal,
+    val differenceBase: BigDecimal,
+    val isGain: Boolean,
+    val journalEntry: JournalEntryWithLines?
+)
+
+data class FiscalYearClosingResult(
+    val closedYear: FiscalYearEntity,
+    val nextYear: FiscalYearEntity,
+    val closingEntry: JournalEntryWithLines?,
+    val openingBatch: OpeningBalanceBatchWithLines?,
+    val netIncomeBase: BigDecimal
 )

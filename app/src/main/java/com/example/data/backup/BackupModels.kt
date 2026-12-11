@@ -13,7 +13,7 @@ class BigDecimalJsonAdapter {
 @JsonClass(generateAdapter = true)
 data class BravoBackupEnvelope(
     val format: String = "BRAVO_AI_ACCOUNTANT_BACKUP",
-    val schemaVersion: Int = 2,
+    val schemaVersion: Int = 3,
     val exportedAt: Long,
     val checksumSha256: String,
     val payloadJson: String
@@ -37,7 +37,23 @@ data class BackupPayload(
     val auditLogs: List<AuditLogDto>,
     val openingBalanceBatches: List<OpeningBalanceBatchDto> = emptyList(),
     val openingBalanceLines: List<OpeningBalanceLineDto> = emptyList(),
-    val accountMappings: List<AccountMappingDto> = emptyList()
+    val accountMappings: List<AccountMappingDto> = emptyList(),
+    val companySettings: List<CompanySettingDto> = emptyList(),
+    val parties: List<PartyDto> = emptyList(),
+    val treasuryAccounts: List<TreasuryAccountDto> = emptyList(),
+    val financialVouchers: List<FinancialVoucherDto> = emptyList(),
+    val warehouses: List<WarehouseDto> = emptyList(),
+    val inventoryItems: List<InventoryItemDto> = emptyList(),
+    val warehouseStocks: List<WarehouseStockDto> = emptyList(),
+    val stockMovements: List<StockMovementDto> = emptyList(),
+    val taxes: List<TaxDto> = emptyList(),
+    val invoices: List<InvoiceDto> = emptyList(),
+    val invoiceLines: List<InvoiceLineDto> = emptyList(),
+    val bomHeaders: List<BomHeaderDto> = emptyList(),
+    val bomLines: List<BomLineDto> = emptyList(),
+    val productionOrders: List<ProductionOrderDto> = emptyList(),
+    val fixedAssets: List<FixedAssetDto> = emptyList(),
+    val assetDepreciationRuns: List<AssetDepreciationRunDto> = emptyList()
 )
 
 @JsonClass(generateAdapter = true)
@@ -59,6 +75,7 @@ data class UserDto(
     val fullNameAr: String,
     val role: String,
     val pinHash: String,
+    val customPermissionsCsv: String? = null,
     val isActive: Boolean,
     val createdAt: Long
 )
@@ -329,4 +346,329 @@ data class AccountMappingDto(
     val syncUuid: String,
     val updatedAt: Long,
     val syncStatus: String
+)
+
+@JsonClass(generateAdapter = true)
+data class CompanySettingDto(
+    val companyId: Long,
+    val allowNegativeStock: Boolean,
+    val enforceCreditLimit: Boolean,
+    val defaultVatPercent: BigDecimal,
+    val aiCloudEndpointHint: String,
+    val aiCloudEnabled: Boolean,
+    val updatedAt: Long
+)
+
+@JsonClass(generateAdapter = true)
+data class PartyDto(
+    val id: Long,
+    val companyId: Long,
+    val code: String,
+    val nameAr: String,
+    val nameEn: String,
+    val partyType: String,
+    val phone: String?,
+    val taxNumber: String?,
+    val creditLimit: BigDecimal,
+    val paymentTermsDays: Int,
+    val receivableAccountId: Long?,
+    val payableAccountId: Long?,
+    val isActive: Boolean,
+    val notes: String?,
+    val syncUuid: String,
+    val updatedAt: Long,
+    val syncStatus: String
+)
+
+@JsonClass(generateAdapter = true)
+data class TreasuryAccountDto(
+    val id: Long,
+    val companyId: Long,
+    val branchId: Long,
+    val code: String,
+    val nameAr: String,
+    val treasuryType: String,
+    val glAccountId: Long,
+    val currencyCode: String,
+    val bankAccountNo: String?,
+    val iban: String?,
+    val isActive: Boolean,
+    val syncUuid: String,
+    val updatedAt: Long,
+    val syncStatus: String
+)
+
+@JsonClass(generateAdapter = true)
+data class FinancialVoucherDto(
+    val id: Long,
+    val companyId: Long,
+    val branchId: Long,
+    val costCenterId: Long?,
+    val voucherNumber: String,
+    val voucherType: String,
+    val voucherDate: Long,
+    val treasuryAccountId: Long,
+    val targetTreasuryAccountId: Long?,
+    val partyId: Long?,
+    val counterAccountId: Long?,
+    val currencyCode: String,
+    val exchangeRate: BigDecimal,
+    val amountForeign: BigDecimal,
+    val amountBase: BigDecimal,
+    val description: String,
+    val referenceNo: String?,
+    val status: String,
+    val journalEntryId: Long?,
+    val isBankReconciled: Boolean,
+    val reconciledAt: Long?,
+    val reconciledByUserId: Long?,
+    val createdByUserId: Long,
+    val createdAt: Long,
+    val syncUuid: String,
+    val updatedAt: Long,
+    val syncStatus: String
+)
+
+@JsonClass(generateAdapter = true)
+data class WarehouseDto(
+    val id: Long,
+    val companyId: Long,
+    val branchId: Long,
+    val code: String,
+    val nameAr: String,
+    val inventoryAccountId: Long,
+    val cogsAccountId: Long,
+    val isDefault: Boolean,
+    val isActive: Boolean,
+    val syncUuid: String,
+    val updatedAt: Long,
+    val syncStatus: String
+)
+
+@JsonClass(generateAdapter = true)
+data class InventoryItemDto(
+    val id: Long,
+    val companyId: Long,
+    val sku: String,
+    val nameAr: String,
+    val nameEn: String,
+    val itemType: String,
+    val baseUnit: String,
+    val altUnit: String?,
+    val altUnitFactor: BigDecimal,
+    val salePriceBase: BigDecimal,
+    val standardCostBase: BigDecimal,
+    val reorderLevel: BigDecimal,
+    val defaultTaxId: Long?,
+    val isActive: Boolean,
+    val syncUuid: String,
+    val updatedAt: Long,
+    val syncStatus: String
+)
+
+@JsonClass(generateAdapter = true)
+data class WarehouseStockDto(
+    val id: Long,
+    val companyId: Long,
+    val warehouseId: Long,
+    val itemId: Long,
+    val quantityOnHand: BigDecimal,
+    val weightedAvgCostBase: BigDecimal,
+    val totalValueBase: BigDecimal,
+    val updatedAt: Long
+)
+
+@JsonClass(generateAdapter = true)
+data class StockMovementDto(
+    val id: Long,
+    val companyId: Long,
+    val branchId: Long,
+    val warehouseId: Long,
+    val itemId: Long,
+    val movementType: String,
+    val movementDate: Long,
+    val referenceType: String,
+    val referenceNumber: String,
+    val referenceId: Long?,
+    val quantityDelta: BigDecimal,
+    val unitCostBase: BigDecimal,
+    val totalCostBase: BigDecimal,
+    val balanceAfterQty: BigDecimal,
+    val journalEntryId: Long?,
+    val notes: String,
+    val createdByUserId: Long,
+    val createdAt: Long
+)
+
+@JsonClass(generateAdapter = true)
+data class TaxDto(
+    val id: Long,
+    val companyId: Long,
+    val code: String,
+    val nameAr: String,
+    val ratePercent: BigDecimal,
+    val outputAccountId: Long?,
+    val inputAccountId: Long?,
+    val isDefault: Boolean,
+    val isActive: Boolean,
+    val syncUuid: String,
+    val updatedAt: Long,
+    val syncStatus: String
+)
+
+@JsonClass(generateAdapter = true)
+data class InvoiceDto(
+    val id: Long,
+    val companyId: Long,
+    val branchId: Long,
+    val costCenterId: Long?,
+    val invoiceType: String,
+    val paymentMethod: String,
+    val invoiceNumber: String,
+    val invoiceDate: Long,
+    val dueDate: Long,
+    val partyId: Long?,
+    val warehouseId: Long,
+    val treasuryAccountId: Long?,
+    val currencyCode: String,
+    val exchangeRate: BigDecimal,
+    val subtotalForeign: BigDecimal,
+    val discountForeign: BigDecimal,
+    val taxForeign: BigDecimal,
+    val totalForeign: BigDecimal,
+    val totalBase: BigDecimal,
+    val totalCostBase: BigDecimal,
+    val paidAmountBase: BigDecimal,
+    val status: String,
+    val journalEntryId: Long?,
+    val originalInvoiceId: Long?,
+    val notes: String,
+    val createdByUserId: Long,
+    val createdAt: Long,
+    val syncUuid: String,
+    val updatedAt: Long,
+    val syncStatus: String
+)
+
+@JsonClass(generateAdapter = true)
+data class InvoiceLineDto(
+    val id: Long,
+    val invoiceId: Long,
+    val lineOrder: Int,
+    val itemId: Long,
+    val unitName: String,
+    val unitFactor: BigDecimal,
+    val quantity: BigDecimal,
+    val baseQuantity: BigDecimal,
+    val unitPriceForeign: BigDecimal,
+    val discountPercent: BigDecimal,
+    val taxId: Long?,
+    val taxRatePercent: BigDecimal,
+    val lineSubtotalForeign: BigDecimal,
+    val lineDiscountForeign: BigDecimal,
+    val lineTaxForeign: BigDecimal,
+    val lineTotalForeign: BigDecimal,
+    val unitCostBase: BigDecimal,
+    val lineCostBase: BigDecimal
+)
+
+@JsonClass(generateAdapter = true)
+data class BomHeaderDto(
+    val id: Long,
+    val companyId: Long,
+    val code: String,
+    val finishedItemId: Long,
+    val nameAr: String,
+    val standardBatchQty: BigDecimal,
+    val standardOverheadBase: BigDecimal,
+    val isActive: Boolean,
+    val notes: String?,
+    val syncUuid: String,
+    val updatedAt: Long,
+    val syncStatus: String
+)
+
+@JsonClass(generateAdapter = true)
+data class BomLineDto(
+    val id: Long,
+    val bomId: Long,
+    val rawItemId: Long,
+    val quantityPerBatch: BigDecimal,
+    val scrapAllowancePercent: BigDecimal
+)
+
+@JsonClass(generateAdapter = true)
+data class ProductionOrderDto(
+    val id: Long,
+    val companyId: Long,
+    val branchId: Long,
+    val costCenterId: Long?,
+    val orderNumber: String,
+    val bomId: Long,
+    val finishedItemId: Long,
+    val rawWarehouseId: Long,
+    val finishedWarehouseId: Long,
+    val wipAccountId: Long,
+    val overheadAccountId: Long,
+    val orderDate: Long,
+    val plannedQty: BigDecimal,
+    val actualGoodQty: BigDecimal,
+    val scrapQty: BigDecimal,
+    val materialCostBase: BigDecimal,
+    val overheadCostBase: BigDecimal,
+    val totalCostBase: BigDecimal,
+    val unitCostBase: BigDecimal,
+    val status: String,
+    val issueJournalEntryId: Long?,
+    val completionJournalEntryId: Long?,
+    val notes: String,
+    val createdByUserId: Long,
+    val createdAt: Long,
+    val completedAt: Long?,
+    val syncUuid: String,
+    val updatedAt: Long,
+    val syncStatus: String
+)
+
+@JsonClass(generateAdapter = true)
+data class FixedAssetDto(
+    val id: Long,
+    val companyId: Long,
+    val branchId: Long,
+    val costCenterId: Long?,
+    val assetCode: String,
+    val nameAr: String,
+    val categoryNameAr: String,
+    val acquisitionDate: Long,
+    val costBase: BigDecimal,
+    val salvageValueBase: BigDecimal,
+    val usefulLifeMonths: Int,
+    val depreciationMethod: String,
+    val annualDecliningRatePercent: BigDecimal,
+    val accumulatedDepreciationBase: BigDecimal,
+    val assetAccountId: Long,
+    val accumDepAccountId: Long,
+    val depExpenseAccountId: Long,
+    val status: String,
+    val disposalDate: Long?,
+    val disposalProceedsBase: BigDecimal?,
+    val disposalJournalEntryId: Long?,
+    val notes: String?,
+    val syncUuid: String,
+    val updatedAt: Long,
+    val syncStatus: String
+)
+
+@JsonClass(generateAdapter = true)
+data class AssetDepreciationRunDto(
+    val id: Long,
+    val companyId: Long,
+    val assetId: Long,
+    val periodKey: String,
+    val runDate: Long,
+    val depreciationAmountBase: BigDecimal,
+    val accumulatedAfterBase: BigDecimal,
+    val journalEntryId: Long?,
+    val createdByUserId: Long,
+    val createdAt: Long
 )

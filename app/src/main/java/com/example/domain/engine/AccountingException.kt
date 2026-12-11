@@ -48,6 +48,9 @@ sealed class AccountingException(override val message: String) : Exception(messa
     class CannotClosePeriodWithDrafts(periodName: String, draftCount: Int) :
         AccountingException("لا يمكن إقفال الفترة ($periodName) لوجود $draftCount قيود غير مرحلة (مسودات)")
 
+    class CannotCloseYearWithDrafts(yearCode: String, draftCount: Int) :
+        AccountingException("لا يمكن إقفال السنة المالية ($yearCode) لوجود $draftCount قيود مسودة غير مرحلة")
+
     class DuplicateAccountCode(code: String) :
         AccountingException("رمز الحساب ($code) مسجل مسبقاً في هذه الشركة")
 
@@ -80,6 +83,18 @@ sealed class AccountingException(override val message: String) : Exception(messa
 
     class MissingExchangeRate(fromCode: String, toCode: String) :
         AccountingException("لا يوجد سعر صرف تاريخي معتمد من $fromCode إلى $toCode في تاريخ العملية")
+
+    class InsufficientStock(itemName: String, warehouseName: String, available: BigDecimal, requested: BigDecimal) :
+        AccountingException("رصيد المخزون غير كافٍ للصنف ($itemName) في ($warehouseName): المتاح $available والمطلوب $requested")
+
+    class CreditLimitExceeded(partyName: String, limit: BigDecimal, projectedBalance: BigDecimal) :
+        AccountingException("تجاوز حد الائتمان للعميل ($partyName): الحد المعتمد $limit والرصيد المتوقع $projectedBalance")
+
+    class DuplicateDepreciationRun(assetCode: String, periodKey: String) :
+        AccountingException("تم تشغيل إهلاك الأصل ($assetCode) للفترة ($periodKey) مسبقاً")
+
+    class InvalidPinCredentials :
+        AccountingException("اسم المستخدم أو رمز الدخول (PIN) غير صحيح")
 
     class EntityNotFound(entityName: String) :
         AccountingException("العنصر المطلوب غير موجود: $entityName")

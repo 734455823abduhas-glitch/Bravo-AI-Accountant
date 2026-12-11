@@ -12,6 +12,10 @@ import com.example.data.local.entity.FiscalYearEntity
 import com.example.data.local.entity.JournalEntryEntity
 import com.example.data.local.entity.JournalEntryWithLines
 import com.example.data.local.entity.JournalLineEntity
+import com.example.data.local.entity.OpeningBalanceBatchEntity
+import com.example.data.local.entity.OpeningBalanceBatchWithLines
+import com.example.data.local.entity.OpeningBalanceLineEntity
+import com.example.data.local.entity.UserEntity
 import com.example.data.local.enums.AccountType
 import com.example.data.local.enums.AuditAction
 import com.example.data.local.enums.DocumentStatus
@@ -20,9 +24,11 @@ import com.example.data.local.enums.EntryStatus
 import com.example.data.local.enums.EntryType
 import com.example.data.local.enums.FiscalStatus
 import com.example.data.local.enums.NormalBalance
+import com.example.data.local.enums.OpeningBalanceStatus
 import com.example.data.local.enums.Permission
 import java.math.BigDecimal
 import java.util.Calendar
+import java.util.TimeZone
 
 class AccountingEngine(
     private val db: BravoAccountingDatabase,
@@ -34,6 +40,7 @@ class AccountingEngine(
     private val accountDao = db.accountDao()
     private val journalDao = db.journalDao()
     private val securityDao = db.securityDao()
+    private val openingDao = db.openingBalanceDao()
 
     suspend fun resolveHistoricalRate(
         companyId: Long,
@@ -68,123 +75,146 @@ class AccountingEngine(
         }
 
         return db.withTransaction {
-            val company = orgDao.getCompanyById(command.companyId)
-                ?: throw AccountingException.EntityNotFound("الشركة #${command.companyId}")
-            val branch = orgDao.getBranchById(command.branchId)
-                ?: throw AccountingException.EntityNotFound("الفرع #${command.branchId}")
-            if (branch.companyId != company.id) {
-                throw AccountingException.ValidationError("الفرع المحدد لا يتبع هذه الشركة")
-            }
-
-            val baseCurrency = currencyDao.getCurrencyByCode(company.baseCurrencyCode)
-                ?: throw AccountingException.EntityNotFound("العملة الأساسية ${company.baseCurrencyCode}")
-
-            val (fiscalYear, period) = resolveOpenPeriod(company.id, command.entryDate)
-
-            val headerRate = if (command.exchangeRate != null && DecimalMath.isPositive(command.exchangeRate)) {
-                DecimalMath.scaleRate(command.exchangeRate)
-            } else {
-                resolveHistoricalRate(
-                    companyId = company.id,
-                    fromCurrencyCode = command.currencyCode,
-                    toCurrencyCode = company.baseCurrencyCode,
-                    asOfDate = command.entryDate
-                )
-            }
-
-            val validatedLines = validateAndBuildLines(
-                companyId = company.id,
-                baseCurrencyCode = company.baseCurrencyCode,
-                baseDecimals = baseCurrency.decimalPlaces,
-                entryDate = command.entryDate,
-                rawLines = command.lines,
-                headerCurrency = command.currencyCode,
-                headerRate = headerRate
-            )
-
-            val totalDebitBase = DecimalMath.sum(validatedLines.map { it.debitBase })
-            val totalCreditBase = DecimalMath.sum(validatedLines.map { it.creditBase })
-
-            if (command.postImmediately && !DecimalMath.isBalanced(totalDebitBase, totalCreditBase)) {
-                throw AccountingException.UnbalancedEntry(totalDebitBase, totalCreditBase)
-            }
-
-            val docNumber = nextSequenceNumber(company.id, command.documentType, fiscalYear.code)
-            val entryNumber = if (command.documentType == DocumentType.JOURNAL_VOUCHER) {
-                docNumber
-            } else {
-                nextSequenceNumber(company.id, DocumentType.JOURNAL_VOUCHER, fiscalYear.code)
-            }
-
-            val now = System.currentTimeMillis()
-            val docEntity = AccountingDocumentEntity(
-                companyId = company.id,
-                branchId = branch.id,
-                documentType = command.documentType,
-                documentNumber = docNumber,
-                documentDate = command.entryDate,
-                currencyCode = command.currencyCode,
-                exchangeRate = headerRate,
-                totalAmount = totalDebitBase,
-                status = if (command.postImmediately) DocumentStatus.POSTED else DocumentStatus.DRAFT,
-                journalEntryId = null,
-                referenceNo = command.referenceNo?.takeIf { it.isNotBlank() },
-                description = command.description.ifBlank { command.documentType.labelAr },
-                createdByUserId = actor.id,
-                createdAt = now,
-                postedByUserId = if (command.postImmediately) actor.id else null,
-                postedAt = if (command.postImmediately) now else null
-            )
-            val docId = journalDao.insertDocument(docEntity)
-
-            val entryEntity = JournalEntryEntity(
-                companyId = company.id,
-                branchId = branch.id,
-                fiscalYearId = fiscalYear.id,
-                fiscalPeriodId = period.id,
-                documentId = docId,
-                entryNumber = entryNumber,
-                entryDate = command.entryDate,
-                entryType = command.entryType,
-                currencyCode = command.currencyCode,
-                exchangeRate = headerRate,
-                totalDebitBase = totalDebitBase,
-                totalCreditBase = totalCreditBase,
-                description = command.description.ifBlank { command.documentType.labelAr },
-                status = if (command.postImmediately) EntryStatus.POSTED else EntryStatus.DRAFT,
-                createdByUserId = actor.id,
-                createdAt = now,
-                postedByUserId = if (command.postImmediately) actor.id else null,
-                postedAt = if (command.postImmediately) now else null
-            )
-            val entryId = journalDao.insertEntry(entryEntity)
-
-            journalDao.updateDocument(docEntity.copy(id = docId, journalEntryId = entryId))
-
-            val finalLines = validatedLines.mapIndexed { idx, line ->
-                line.copy(journalEntryId = entryId, lineOrder = idx + 1)
-            }
-            journalDao.insertLines(finalLines)
-
-            securityDao.insertAuditLog(
-                AuditLogEntity(
-                    companyId = company.id,
-                    userId = actor.id,
-                    username = actor.username,
-                    action = if (command.postImmediately) AuditAction.POST else AuditAction.CREATE,
-                    entityType = "JournalEntry",
-                    entityId = entryId.toString(),
-                    summaryAr = if (command.postImmediately) {
-                        "إنشاء وترحيل القيد رقم $entryNumber بمبلغ ${DecimalMath.formatMoney(totalDebitBase)} ${company.baseCurrencyCode}"
-                    } else {
-                        "حفظ مسودة القيد رقم $entryNumber بمبلغ ${DecimalMath.formatMoney(totalDebitBase)} ${company.baseCurrencyCode}"
-                    }
-                )
-            )
-
-            JournalEntryWithLines(entryEntity.copy(id = entryId), finalLines)
+            createJournalEntryInTransaction(command, actor)
         }
     }
+
+    /**
+     * Reusable atomic posting core for both manual entries and ERP modules (invoices, vouchers,
+     * manufacturing, fixed asset depreciation/disposals, stock adjustments, FX revaluation).
+     * Must be invoked inside db.withTransaction.
+     */
+    internal suspend fun createJournalEntryInTransaction(
+        command: CreateJournalCommand,
+        actor: UserEntity
+    ): JournalEntryWithLines {
+        val company = orgDao.getCompanyById(command.companyId)
+            ?: throw AccountingException.EntityNotFound("الشركة #${command.companyId}")
+        val branch = orgDao.getBranchById(command.branchId)
+            ?: throw AccountingException.EntityNotFound("الفرع #${command.branchId}")
+        if (branch.companyId != company.id) {
+            throw AccountingException.ValidationError("الفرع المحدد لا يتبع هذه الشركة")
+        }
+
+        val baseCurrency = currencyDao.getCurrencyByCode(company.baseCurrencyCode)
+            ?: throw AccountingException.EntityNotFound("العملة الأساسية ${company.baseCurrencyCode}")
+
+        val (fiscalYear, period) = resolveOpenPeriod(company.id, command.entryDate)
+
+        val headerRate = if (command.exchangeRate != null && DecimalMath.isPositive(command.exchangeRate)) {
+            DecimalMath.scaleRate(command.exchangeRate)
+        } else {
+            resolveHistoricalRate(
+                companyId = company.id,
+                fromCurrencyCode = command.currencyCode,
+                toCurrencyCode = company.baseCurrencyCode,
+                asOfDate = command.entryDate
+            )
+        }
+
+        val validatedLines = validateAndBuildLines(
+            companyId = company.id,
+            baseCurrencyCode = company.baseCurrencyCode,
+            baseDecimals = baseCurrency.decimalPlaces,
+            entryDate = command.entryDate,
+            rawLines = command.lines,
+            headerCurrency = command.currencyCode,
+            headerRate = headerRate
+        )
+
+        val totalDebitBase = DecimalMath.sum(validatedLines.map { it.debitBase })
+        val totalCreditBase = DecimalMath.sum(validatedLines.map { it.creditBase })
+
+        if (command.postImmediately && !DecimalMath.isBalanced(totalDebitBase, totalCreditBase)) {
+            throw AccountingException.UnbalancedEntry(totalDebitBase, totalCreditBase)
+        }
+
+        val docNumber = nextSequenceNumber(company.id, command.documentType, fiscalYear.code)
+        val entryNumber = if (command.documentType == DocumentType.JOURNAL_VOUCHER) {
+            docNumber
+        } else {
+            nextSequenceNumber(company.id, DocumentType.JOURNAL_VOUCHER, fiscalYear.code)
+        }
+
+        val now = System.currentTimeMillis()
+        val docEntity = AccountingDocumentEntity(
+            companyId = company.id,
+            branchId = branch.id,
+            documentType = command.documentType,
+            documentNumber = docNumber,
+            documentDate = command.entryDate,
+            currencyCode = command.currencyCode,
+            exchangeRate = headerRate,
+            totalAmount = totalDebitBase,
+            status = if (command.postImmediately) DocumentStatus.POSTED else DocumentStatus.DRAFT,
+            journalEntryId = null,
+            referenceNo = command.referenceNo?.takeIf { it.isNotBlank() },
+            description = command.description.ifBlank { command.documentType.labelAr },
+            createdByUserId = actor.id,
+            createdAt = now,
+            postedByUserId = if (command.postImmediately) actor.id else null,
+            postedAt = if (command.postImmediately) now else null
+        )
+        val docId = journalDao.insertDocument(docEntity)
+
+        val entryEntity = JournalEntryEntity(
+            companyId = company.id,
+            branchId = branch.id,
+            fiscalYearId = fiscalYear.id,
+            fiscalPeriodId = period.id,
+            documentId = docId,
+            entryNumber = entryNumber,
+            entryDate = command.entryDate,
+            entryType = command.entryType,
+            currencyCode = command.currencyCode,
+            exchangeRate = headerRate,
+            totalDebitBase = totalDebitBase,
+            totalCreditBase = totalCreditBase,
+            description = command.description.ifBlank { command.documentType.labelAr },
+            status = if (command.postImmediately) EntryStatus.POSTED else EntryStatus.DRAFT,
+            createdByUserId = actor.id,
+            createdAt = now,
+            postedByUserId = if (command.postImmediately) actor.id else null,
+            postedAt = if (command.postImmediately) now else null
+        )
+        val entryId = journalDao.insertEntry(entryEntity)
+
+        journalDao.updateDocument(docEntity.copy(id = docId, journalEntryId = entryId))
+
+        val finalLines = validatedLines.mapIndexed { idx, line ->
+            line.copy(journalEntryId = entryId, lineOrder = idx + 1)
+        }
+        journalDao.insertLines(finalLines)
+
+        securityDao.insertAuditLog(
+            AuditLogEntity(
+                companyId = company.id,
+                userId = actor.id,
+                username = actor.username,
+                action = if (command.postImmediately) AuditAction.POST else AuditAction.CREATE,
+                entityType = "JournalEntry",
+                entityId = entryId.toString(),
+                summaryAr = if (command.postImmediately) {
+                    "إنشاء وترحيل القيد رقم $entryNumber بمبلغ ${DecimalMath.formatMoney(totalDebitBase)} ${company.baseCurrencyCode}"
+                } else {
+                    "حفظ مسودة القيد رقم $entryNumber بمبلغ ${DecimalMath.formatMoney(totalDebitBase)} ${company.baseCurrencyCode}"
+                }
+            )
+        )
+
+        return JournalEntryWithLines(entryEntity.copy(id = entryId), finalLines)
+    }
+
+    internal suspend fun allocateNextDocNumberInTransaction(
+        companyId: Long,
+        docType: DocumentType,
+        yearCode: String
+    ): String = nextSequenceNumber(companyId, docType, yearCode)
+
+    internal suspend fun resolveOpenPeriodInTransaction(
+        companyId: Long,
+        date: Long
+    ): Pair<FiscalYearEntity, FiscalPeriodEntity> = resolveOpenPeriod(companyId, date)
 
     suspend fun updateDraftEntry(
         entryId: Long,
@@ -339,10 +369,8 @@ class AccountingEngine(
                 throw AccountingException.MinimumLinesRequired()
             }
 
-            // Re-validate period & year status
             resolveOpenPeriod(entry.companyId, entry.entryDate)
 
-            // Re-validate accounts are still active & postable
             for (line in lines) {
                 val acc = accountDao.getAccountById(line.accountId)
                     ?: throw AccountingException.EntityNotFound("الحساب #${line.accountId}")
@@ -547,6 +575,194 @@ class AccountingEngine(
         }
     }
 
+    /**
+     * Revalues a foreign-currency account (e.g. USD cashbox/bank) against current/target FX rate
+     * using base-currency adjustment so foreign currency balance remains intact while SAR base value adjusts.
+     */
+    suspend fun postFxRevaluation(
+        companyId: Long,
+        branchId: Long,
+        accountId: Long,
+        foreignCurrencyCode: String,
+        newRate: BigDecimal,
+        revaluationDate: Long,
+        userId: Long
+    ): FxRevaluationResult {
+        val actor = permissionGuard.requirePermission(
+            userId = userId,
+            permission = Permission.MANAGE_EXCHANGE_RATES,
+            companyId = companyId,
+            entityType = "FxRevaluation"
+        )
+        if (!DecimalMath.isPositive(newRate)) {
+            throw AccountingException.ValidationError("سعر الصرف الجديد يجب أن يكون أكبر من صفر")
+        }
+
+        return db.withTransaction {
+            val company = orgDao.getCompanyById(companyId)
+                ?: throw AccountingException.EntityNotFound("الشركة #$companyId")
+            if (foreignCurrencyCode == company.baseCurrencyCode) {
+                throw AccountingException.ValidationError("اختر عملة أجنبية مختلفة عن عملة الأساس (${company.baseCurrencyCode})")
+            }
+            val account = accountDao.getAccountById(accountId)
+                ?: throw AccountingException.EntityNotFound("الحساب #$accountId")
+            if (!account.isPostable || !account.isActive) {
+                throw AccountingException.NonPostableAccount(account.code, account.nameAr)
+            }
+            val baseDecimals = currencyDao.getCurrencyByCode(company.baseCurrencyCode)?.decimalPlaces ?: 2
+            val (fy, period) = resolveOpenPeriod(companyId, revaluationDate)
+
+            val postedLines = journalDao.getPostedLinesForAccount(companyId, accountId)
+                .filter { it.currencyCode == foreignCurrencyCode }
+
+            var foreignNet = DecimalMath.ZERO
+            var bookBaseNet = DecimalMath.ZERO
+            for (line in postedLines) {
+                foreignNet = foreignNet.add(line.debitForeign).subtract(line.creditForeign)
+                bookBaseNet = bookBaseNet.add(line.debitBase).subtract(line.creditBase)
+            }
+
+            if (DecimalMath.isZero(foreignNet)) {
+                return@withTransaction FxRevaluationResult(
+                    accountId = accountId,
+                    previousBaseValuation = DecimalMath.scaleAmount(bookBaseNet, baseDecimals),
+                    newBaseValuation = DecimalMath.scaleAmount(bookBaseNet, baseDecimals),
+                    differenceBase = DecimalMath.ZERO,
+                    isGain = true,
+                    journalEntry = null
+                )
+            }
+
+            val scaledRate = DecimalMath.scaleRate(newRate)
+            val revaluedBase = DecimalMath.convertToBase(foreignNet, scaledRate, baseDecimals)
+            val diff = revaluedBase.subtract(bookBaseNet)
+            if (DecimalMath.isZero(diff)) {
+                return@withTransaction FxRevaluationResult(
+                    accountId = accountId,
+                    previousBaseValuation = bookBaseNet,
+                    newBaseValuation = revaluedBase,
+                    differenceBase = DecimalMath.ZERO,
+                    isGain = true,
+                    journalEntry = null
+                )
+            }
+
+            val isGain = DecimalMath.isPositive(diff)
+            val absDiff = diff.abs()
+            val fxGainAcc = accountDao.getAccountByCode(companyId, "4302")
+                ?: accountDao.getAccountByCode(companyId, "4301")
+                ?: throw AccountingException.EntityNotFound("حساب أرباح فروق العملة (4302)")
+            val fxLossAcc = accountDao.getAccountByCode(companyId, "5203")
+                ?: accountDao.getAccountByCode(companyId, "5201")
+                ?: throw AccountingException.EntityNotFound("حساب خسائر فروق العملة (5203)")
+
+            val docNumber = nextSequenceNumber(companyId, DocumentType.FX_REVALUATION, fy.code)
+            val now = System.currentTimeMillis()
+            val desc = "تسوية وإعادة تقييم عملة $foreignCurrencyCode للحساب ${account.code} بسعر ${DecimalMath.formatRate(scaledRate)}"
+
+            val doc = AccountingDocumentEntity(
+                companyId = companyId,
+                branchId = branchId,
+                documentType = DocumentType.FX_REVALUATION,
+                documentNumber = docNumber,
+                documentDate = revaluationDate,
+                currencyCode = company.baseCurrencyCode,
+                exchangeRate = DecimalMath.ONE,
+                totalAmount = absDiff,
+                status = DocumentStatus.POSTED,
+                journalEntryId = null,
+                referenceNo = foreignCurrencyCode,
+                description = desc,
+                createdByUserId = actor.id,
+                createdAt = now,
+                postedByUserId = actor.id,
+                postedAt = now
+            )
+            val docId = journalDao.insertDocument(doc)
+
+            val entry = JournalEntryEntity(
+                companyId = companyId,
+                branchId = branchId,
+                fiscalYearId = fy.id,
+                fiscalPeriodId = period.id,
+                documentId = docId,
+                entryNumber = docNumber,
+                entryDate = revaluationDate,
+                entryType = EntryType.ADJUSTMENT,
+                currencyCode = company.baseCurrencyCode,
+                exchangeRate = DecimalMath.ONE,
+                totalDebitBase = absDiff,
+                totalCreditBase = absDiff,
+                description = desc,
+                status = EntryStatus.POSTED,
+                createdByUserId = actor.id,
+                createdAt = now,
+                postedByUserId = actor.id,
+                postedAt = now
+            )
+            val entryId = journalDao.insertEntry(entry)
+            journalDao.updateDocument(doc.copy(id = docId, journalEntryId = entryId))
+
+            val lines = if (isGain) {
+                listOf(
+                    JournalLineEntity(
+                        journalEntryId = entryId, lineOrder = 1, accountId = account.id, costCenterId = null,
+                        currencyCode = foreignCurrencyCode, exchangeRate = scaledRate,
+                        debitForeign = DecimalMath.ZERO, creditForeign = DecimalMath.ZERO,
+                        debitBase = absDiff, creditBase = DecimalMath.ZERO,
+                        description = "زيادة تقييم رصيد $foreignCurrencyCode"
+                    ),
+                    JournalLineEntity(
+                        journalEntryId = entryId, lineOrder = 2, accountId = fxGainAcc.id, costCenterId = null,
+                        currencyCode = company.baseCurrencyCode, exchangeRate = DecimalMath.ONE,
+                        debitForeign = DecimalMath.ZERO, creditForeign = absDiff,
+                        debitBase = DecimalMath.ZERO, creditBase = absDiff,
+                        description = "ربح فروق عملة"
+                    )
+                )
+            } else {
+                listOf(
+                    JournalLineEntity(
+                        journalEntryId = entryId, lineOrder = 1, accountId = fxLossAcc.id, costCenterId = null,
+                        currencyCode = company.baseCurrencyCode, exchangeRate = DecimalMath.ONE,
+                        debitForeign = absDiff, creditForeign = DecimalMath.ZERO,
+                        debitBase = absDiff, creditBase = DecimalMath.ZERO,
+                        description = "خسارة فروق عملة"
+                    ),
+                    JournalLineEntity(
+                        journalEntryId = entryId, lineOrder = 2, accountId = account.id, costCenterId = null,
+                        currencyCode = foreignCurrencyCode, exchangeRate = scaledRate,
+                        debitForeign = DecimalMath.ZERO, creditForeign = DecimalMath.ZERO,
+                        debitBase = DecimalMath.ZERO, creditBase = absDiff,
+                        description = "انخفاض تقييم رصيد $foreignCurrencyCode"
+                    )
+                )
+            }
+            journalDao.insertLines(lines)
+
+            securityDao.insertAuditLog(
+                AuditLogEntity(
+                    companyId = companyId,
+                    userId = actor.id,
+                    username = actor.username,
+                    action = AuditAction.POST,
+                    entityType = "FxRevaluation",
+                    entityId = entryId.toString(),
+                    summaryAr = "$desc (${if (isGain) "ربح" else "خسارة"} ${DecimalMath.formatMoney(absDiff)})"
+                )
+            )
+
+            FxRevaluationResult(
+                accountId = accountId,
+                previousBaseValuation = bookBaseNet,
+                newBaseValuation = revaluedBase,
+                differenceBase = diff,
+                isGain = isGain,
+                journalEntry = JournalEntryWithLines(entry.copy(id = entryId), lines)
+            )
+        }
+    }
+
     suspend fun closeFiscalPeriod(periodId: Long, userId: Long) {
         val actor = permissionGuard.requirePermission(
             userId = userId,
@@ -623,6 +839,310 @@ class AccountingEngine(
                     entityId = period.id.toString(),
                     summaryAr = "إعادة فتح الفترة المالية: ${period.nameAr}"
                 )
+            )
+        }
+    }
+
+    /**
+     * Full Fiscal Year-End Closing:
+     * 1. Rejects if closed already or if any DRAFT entries exist in the year.
+     * 2. Closes all open periods of the year.
+     * 3. Computes Revenue - (Expense + COGS) and posts a balanced Closing Entry transferring net income to Retained Earnings.
+     * 4. Locks the Fiscal Year (status = CLOSED).
+     * 5. Creates next Fiscal Year + 12 monthly open periods and carries forward Asset/Liability/Equity balances as approved Opening Balances!
+     */
+    suspend fun closeFiscalYear(
+        fiscalYearId: Long,
+        retainedEarningsAccountId: Long? = null,
+        userId: Long
+    ): FiscalYearClosingResult {
+        val actor = permissionGuard.requirePermission(
+            userId = userId,
+            permission = Permission.MANAGE_FISCAL_PERIODS,
+            entityType = "FiscalYear",
+            entityId = fiscalYearId.toString()
+        )
+
+        return db.withTransaction {
+            val fy = fiscalDao.getFiscalYearById(fiscalYearId)
+                ?: throw AccountingException.EntityNotFound("السنة المالية #$fiscalYearId")
+            if (fy.status == FiscalStatus.CLOSED) {
+                throw AccountingException.FiscalYearClosed(fy.code)
+            }
+
+            val draftCount = journalDao.countEntriesInYearWithStatus(fiscalYearId, EntryStatus.DRAFT)
+            if (draftCount > 0) {
+                throw AccountingException.CannotCloseYearWithDrafts(fy.code, draftCount)
+            }
+
+            val company = orgDao.getCompanyById(fy.companyId)
+                ?: throw AccountingException.EntityNotFound("الشركة #${fy.companyId}")
+            val mainBranch = orgDao.getAllBranches()
+                .firstOrNull { it.companyId == company.id && it.isMain }
+                ?: orgDao.getAllBranches().first { it.companyId == company.id }
+            val now = System.currentTimeMillis()
+
+            val retainedAcc = retainedEarningsAccountId?.let { accountDao.getAccountById(it) }
+                ?: accountDao.getAccountByCode(company.id, "3301")
+                ?: throw AccountingException.EntityNotFound("حساب الأرباح والخسائر المرحلة (3301)")
+            if (!retainedAcc.isPostable || !retainedAcc.isActive || retainedAcc.accountType != AccountType.EQUITY) {
+                throw AccountingException.ValidationError("حساب الترحيل المختار (${retainedAcc.code}) يجب أن يكون حساب حقوق ملكية نشطاً وقابلاً للترحيل")
+            }
+
+            // Reopen last period momentarily if closed so Closing Entry posts onto fy.endDate
+            val periods = fiscalDao.getPeriodsForYear(fiscalYearId)
+            val lastPeriod = periods.maxByOrNull { it.periodNumber }
+                ?: throw AccountingException.NoMatchingFiscalPeriod()
+            if (lastPeriod.status == FiscalStatus.CLOSED) {
+                fiscalDao.updateFiscalPeriod(lastPeriod.copy(status = FiscalStatus.OPEN))
+            }
+
+            // Compute balances of all P&L nominal accounts in the closing fiscal year
+            val accounts = accountDao.getAccountsForCompany(company.id)
+            val accMap = accounts.associateBy { it.id }
+            val yearLines = journalDao.getPostedLinesInYear(company.id, fiscalYearId)
+            val netByAccount = HashMap<Long, BigDecimal>() // debit - credit
+            for (l in yearLines) {
+                val prev = netByAccount[l.accountId] ?: DecimalMath.ZERO
+                netByAccount[l.accountId] = prev.add(l.debitBase).subtract(l.creditBase)
+            }
+
+            val closingLineInputs = ArrayList<JournalLineInput>()
+            var netIncome = DecimalMath.ZERO // positive = profit
+            for ((accId, netDebitMinusCredit) in netByAccount) {
+                if (DecimalMath.isZero(netDebitMinusCredit)) continue
+                val acc = accMap[accId] ?: continue
+                if (acc.accountType == AccountType.REVENUE ||
+                    acc.accountType == AccountType.EXPENSE ||
+                    acc.accountType == AccountType.COST_OF_SALES
+                ) {
+                    // netDebitMinusCredit > 0 -> debit balance (expense/cogs) -> credit to zero
+                    // netDebitMinusCredit < 0 -> credit balance (revenue) -> debit to zero
+                    netIncome = netIncome.subtract(netDebitMinusCredit)
+                    if (DecimalMath.isPositive(netDebitMinusCredit)) {
+                        closingLineInputs.add(
+                            JournalLineInput(
+                                accountId = acc.id,
+                                currencyCode = company.baseCurrencyCode,
+                                debitForeign = DecimalMath.ZERO,
+                                creditForeign = netDebitMinusCredit,
+                                description = "إقفال ${acc.nameAr}"
+                            )
+                        )
+                    } else {
+                        closingLineInputs.add(
+                            JournalLineInput(
+                                accountId = acc.id,
+                                currencyCode = company.baseCurrencyCode,
+                                debitForeign = netDebitMinusCredit.abs(),
+                                creditForeign = DecimalMath.ZERO,
+                                description = "إقفال ${acc.nameAr}"
+                            )
+                        )
+                    }
+                }
+            }
+
+            var closingEntry: JournalEntryWithLines? = null
+            if (closingLineInputs.isNotEmpty() && !DecimalMath.isZero(netIncome)) {
+                if (DecimalMath.isPositive(netIncome)) {
+                    closingLineInputs.add(
+                        JournalLineInput(
+                            accountId = retainedAcc.id,
+                            currencyCode = company.baseCurrencyCode,
+                            debitForeign = DecimalMath.ZERO,
+                            creditForeign = netIncome,
+                            description = "ترحيل صافي ربح السنة ${fy.code}"
+                        )
+                    )
+                } else {
+                    closingLineInputs.add(
+                        JournalLineInput(
+                            accountId = retainedAcc.id,
+                            currencyCode = company.baseCurrencyCode,
+                            debitForeign = netIncome.abs(),
+                            creditForeign = DecimalMath.ZERO,
+                            description = "ترحيل صافي خسارة السنة ${fy.code}"
+                        )
+                    )
+                }
+                if (closingLineInputs.size >= 2) {
+                    closingEntry = createJournalEntryInTransaction(
+                        CreateJournalCommand(
+                            companyId = company.id,
+                            branchId = mainBranch.id,
+                            entryDate = fy.endDate,
+                            entryType = EntryType.CLOSING,
+                            documentType = DocumentType.CLOSING_ENTRY,
+                            currencyCode = company.baseCurrencyCode,
+                            description = "قيد إقفال السنة المالية ${fy.code} وترحيل صافي النتيجة إلى ${retainedAcc.nameAr}",
+                            lines = closingLineInputs,
+                            userId = actor.id,
+                            postImmediately = true
+                        ),
+                        actor
+                    )
+                }
+            }
+
+            // Close all periods and lock fiscal year
+            for (p in periods) {
+                fiscalDao.updateFiscalPeriod(
+                    p.copy(
+                        status = FiscalStatus.CLOSED,
+                        closedAt = now,
+                        closedByUserId = actor.id,
+                        updatedAt = now
+                    )
+                )
+            }
+            val lockedYear = fy.copy(
+                status = FiscalStatus.CLOSED,
+                closedAt = now,
+                closedByUserId = actor.id,
+                updatedAt = now
+            )
+            fiscalDao.updateFiscalYear(lockedYear)
+
+            // Provision Next Fiscal Year + 12 Monthly Periods
+            val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply { timeInMillis = fy.startDate }
+            val nextYearNum = cal.get(Calendar.YEAR) + 1
+            val nextYearCode = "FY-$nextYearNum"
+            val nextStart = DateUtils.startOfYear(nextYearNum)
+            val nextEnd = DateUtils.endOfYear(nextYearNum)
+
+            val nextYear = fiscalDao.getFiscalYearByCode(company.id, nextYearCode) ?: run {
+                val newFy = FiscalYearEntity(
+                    companyId = company.id,
+                    code = nextYearCode,
+                    nameAr = "السنة المالية $nextYearNum",
+                    startDate = nextStart,
+                    endDate = nextEnd,
+                    status = FiscalStatus.OPEN
+                )
+                val newFyId = fiscalDao.insertFiscalYear(newFy)
+                for (m in 1..12) {
+                    fiscalDao.insertFiscalPeriod(
+                        FiscalPeriodEntity(
+                            fiscalYearId = newFyId,
+                            companyId = company.id,
+                            periodNumber = m,
+                            nameAr = "${DateUtils.arabicMonthName(m)} $nextYearNum",
+                            startDate = DateUtils.startOfMonth(nextYearNum, m),
+                            endDate = DateUtils.endOfMonth(nextYearNum, m),
+                            status = FiscalStatus.OPEN
+                        )
+                    )
+                }
+                newFy.copy(id = newFyId)
+            }
+
+            // Compute cumulative Balance Sheet ending balances through fy.endDate (including Closing Entry!)
+            val allLinesUpToClose = journalDao.getPostedLinesInDateRange(company.id, 0L, fy.endDate)
+            val bsNet = HashMap<Long, BigDecimal>()
+            for (l in allLinesUpToClose) {
+                val prev = bsNet[l.accountId] ?: DecimalMath.ZERO
+                bsNet[l.accountId] = prev.add(l.debitBase).subtract(l.creditBase)
+            }
+
+            val openingLineInputs = ArrayList<JournalLineInput>()
+            val openingBatchLines = ArrayList<OpeningBalanceLineEntity>()
+            var lineOrd = 1
+            for (acc in accounts.filter { it.isPostable }.sortedBy { it.code }) {
+                if (acc.accountType != AccountType.ASSET &&
+                    acc.accountType != AccountType.LIABILITY &&
+                    acc.accountType != AccountType.EQUITY
+                ) continue
+                val bal = bsNet[acc.id] ?: DecimalMath.ZERO
+                if (DecimalMath.isZero(bal)) continue
+                val d = if (DecimalMath.isPositive(bal)) bal else DecimalMath.ZERO
+                val c = if (DecimalMath.isNegative(bal)) bal.abs() else DecimalMath.ZERO
+                openingLineInputs.add(
+                    JournalLineInput(
+                        accountId = acc.id,
+                        currencyCode = company.baseCurrencyCode,
+                        debitForeign = d,
+                        creditForeign = c,
+                        description = "رصيد مدور من ${fy.code}"
+                    )
+                )
+                openingBatchLines.add(
+                    OpeningBalanceLineEntity(
+                        batchId = 0,
+                        lineOrder = lineOrd++,
+                        accountId = acc.id,
+                        currencyCode = company.baseCurrencyCode,
+                        exchangeRate = DecimalMath.ONE,
+                        debitForeign = d,
+                        creditForeign = c,
+                        debitBase = d,
+                        creditBase = c,
+                        notes = "مدور آلياً عند إقفال ${fy.code}"
+                    )
+                )
+            }
+
+            var openingBatchResult: OpeningBalanceBatchWithLines? = null
+            if (openingLineInputs.size >= 2) {
+                val openingEntry = createJournalEntryInTransaction(
+                    CreateJournalCommand(
+                        companyId = company.id,
+                        branchId = mainBranch.id,
+                        entryDate = nextYear.startDate,
+                        entryType = EntryType.OPENING,
+                        documentType = DocumentType.OPENING_BALANCE,
+                        currencyCode = company.baseCurrencyCode,
+                        description = "القيد الافتتاحي المدور للسنة ${nextYear.code} من إقفال ${fy.code}",
+                        lines = openingLineInputs,
+                        userId = actor.id,
+                        postImmediately = true
+                    ),
+                    actor
+                )
+                val totalD = openingEntry.entry.totalDebitBase
+                val totalC = openingEntry.entry.totalCreditBase
+                val batchNumber = "OB-${nextYear.code}-${nextSequenceNumber(company.id, DocumentType.OPENING_BALANCE, nextYear.code).takeLast(4)}"
+                val batch = OpeningBalanceBatchEntity(
+                    companyId = company.id,
+                    branchId = mainBranch.id,
+                    fiscalYearId = nextYear.id,
+                    batchNumber = batchNumber,
+                    asOfDate = nextYear.startDate,
+                    description = "أرصدة افتتاحية مرحلة تلقائياً من ${fy.code}",
+                    totalDebitBase = totalD,
+                    totalCreditBase = totalC,
+                    status = OpeningBalanceStatus.APPROVED,
+                    linkedJournalEntryId = openingEntry.entry.id,
+                    linkedEntryNumber = openingEntry.entry.entryNumber,
+                    createdByUserId = actor.id,
+                    createdAt = now,
+                    approvedByUserId = actor.id,
+                    approvedAt = now
+                )
+                val batchId = openingDao.insertBatch(batch)
+                val savedBatchLines = openingBatchLines.map { it.copy(batchId = batchId) }
+                openingDao.insertLines(savedBatchLines)
+                openingBatchResult = OpeningBalanceBatchWithLines(batch.copy(id = batchId), savedBatchLines)
+            }
+
+            securityDao.insertAuditLog(
+                AuditLogEntity(
+                    companyId = company.id,
+                    userId = actor.id,
+                    username = actor.username,
+                    action = AuditAction.YEAR_CLOSE,
+                    entityType = "FiscalYear",
+                    entityId = fy.id.toString(),
+                    summaryAr = "إقفال السنة المالية ${fy.code} (صافي النتيجة: ${DecimalMath.formatMoney(netIncome)}) وتوليد السنة الجديدة ${nextYear.code}"
+                )
+            )
+
+            FiscalYearClosingResult(
+                closedYear = lockedYear,
+                nextYear = nextYear,
+                closingEntry = closingEntry,
+                openingBatch = openingBatchResult,
+                netIncomeBase = netIncome
             )
         }
     }
@@ -814,7 +1334,6 @@ class AccountingEngine(
             val hasDebit = DecimalMath.isPositive(debitF)
             val hasCredit = DecimalMath.isPositive(creditF)
             if (hasDebit == hasCredit) {
-                // Either both > 0 or both == 0
                 throw AccountingException.InvalidLineAmount(lineNum)
             }
 

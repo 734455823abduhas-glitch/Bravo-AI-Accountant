@@ -40,6 +40,17 @@ interface AccountDao {
     @Query("SELECT COUNT(*) FROM account_mappings WHERE accountId = :accountId")
     suspend fun countAccountMappings(accountId: Long): Int
 
+    @Query("""
+        SELECT (
+            (SELECT COUNT(*) FROM treasury_accounts WHERE glAccountId = :accountId) +
+            (SELECT COUNT(*) FROM warehouses WHERE inventoryAccountId = :accountId OR cogsAccountId = :accountId) +
+            (SELECT COUNT(*) FROM fixed_assets WHERE assetAccountId = :accountId OR accumDepAccountId = :accountId OR depExpenseAccountId = :accountId) +
+            (SELECT COUNT(*) FROM taxes WHERE outputAccountId = :accountId OR inputAccountId = :accountId) +
+            (SELECT COUNT(*) FROM parties WHERE receivableAccountId = :accountId OR payableAccountId = :accountId)
+        )
+    """)
+    suspend fun countOperationalReferences(accountId: Long): Int
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertAccount(account: AccountEntity): Long
 
