@@ -24,8 +24,33 @@ jobs:
           java-version: "17"
           distribution: "temurin"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Setup Android SDK (Command-Line Tools 22.0)
+        uses: android-actions/setup-android@v4
+        with:
+          cmdline-tools-version: "15859902"
+          packages: ""
+          accept-android-sdk-licenses: true
+          log-accepted-android-sdk-licenses: true
+
+      - name: Install minimal SDK tools & verify licenses (with retry)
+        shell: bash
+        run: |
+          max_attempts=3
+          attempt=1
+          until [ "$attempt" -gt "$max_attempts" ]; do
+            echo "Attempt $attempt/$max_attempts: Verifying Android SDK licenses and installing minimal platform-tools..."
+            if printf 'y\n%.0s' {1..40} | sdkmanager --licenses && sdkmanager "platform-tools"; then
+              echo "Android SDK setup succeeded on attempt $attempt."
+              break
+            fi
+            if [ "$attempt" -eq "$max_attempts" ]; then
+              echo "Failed to fetch Android SDK repository after $max_attempts attempts."
+              exit 1
+            fi
+            echo "Transient SDK repository/network error. Retrying in 10 seconds..."
+            sleep 10
+            attempt=$((attempt + 1))
+          done
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
