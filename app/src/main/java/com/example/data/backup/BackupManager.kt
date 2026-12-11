@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import com.example.core.security.SecurityUtils
 import com.example.data.local.BravoAccountingDatabase
 import com.example.data.local.entity.AccountEntity
+import com.example.data.local.entity.AccountMappingEntity
 import com.example.data.local.entity.AccountingDocumentEntity
 import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.BranchEntity
@@ -16,7 +17,10 @@ import com.example.data.local.entity.FiscalPeriodEntity
 import com.example.data.local.entity.FiscalYearEntity
 import com.example.data.local.entity.JournalEntryEntity
 import com.example.data.local.entity.JournalLineEntity
+import com.example.data.local.entity.OpeningBalanceBatchEntity
+import com.example.data.local.entity.OpeningBalanceLineEntity
 import com.example.data.local.entity.UserEntity
+import com.example.data.local.enums.AccountClassification
 import com.example.data.local.enums.AccountType
 import com.example.data.local.enums.ActivityType
 import com.example.data.local.enums.AuditAction
@@ -25,7 +29,10 @@ import com.example.data.local.enums.DocumentType
 import com.example.data.local.enums.EntryStatus
 import com.example.data.local.enums.EntryType
 import com.example.data.local.enums.FiscalStatus
+import com.example.data.local.enums.LinkEntityType
+import com.example.data.local.enums.LinkRole
 import com.example.data.local.enums.NormalBalance
+import com.example.data.local.enums.OpeningBalanceStatus
 import com.example.data.local.enums.Permission
 import com.example.data.local.enums.SyncStatus
 import com.example.data.local.enums.UserRole
@@ -78,7 +85,7 @@ class BackupManager(
                     FiscalPeriodDto(it.id, it.fiscalYearId, it.companyId, it.periodNumber, it.nameAr, it.startDate, it.endDate, it.status.name, it.closedAt, it.closedByUserId, it.syncUuid, it.updatedAt, it.syncStatus.name)
                 },
                 accounts = db.accountDao().getAllAccounts().map {
-                    AccountDto(it.id, it.companyId, it.parentId, it.code, it.path, it.level, it.nameAr, it.nameEn, it.accountType.name, it.normalBalance.name, it.isPostable, it.currencyCode, it.requireCostCenter, it.isSystemAccount, it.isActive, it.syncUuid, it.updatedAt, it.syncStatus.name)
+                    AccountDto(it.id, it.companyId, it.parentId, it.code, it.path, it.level, it.nameAr, it.nameEn, it.accountType.name, it.classification.name, it.normalBalance.name, it.isPostable, it.currencyCode, it.requireCostCenter, it.isSystemAccount, it.isActive, it.notes, it.syncUuid, it.updatedAt, it.syncStatus.name)
                 },
                 documentSequences = db.journalDao().getAllSequences().map {
                     DocumentSequenceDto(it.id, it.companyId, it.documentType.name, it.yearCode, it.lastNumber)
@@ -94,6 +101,15 @@ class BackupManager(
                 },
                 auditLogs = db.securityDao().getAllAuditLogs().map {
                     AuditLogDto(it.id, it.companyId, it.userId, it.username, it.action.name, it.entityType, it.entityId, it.summaryAr, it.oldValuesJson, it.newValuesJson, it.createdAt)
+                },
+                openingBalanceBatches = db.openingBalanceDao().getAllBatches().map {
+                    OpeningBalanceBatchDto(it.id, it.companyId, it.branchId, it.fiscalYearId, it.batchNumber, it.asOfDate, it.description, it.totalDebitBase, it.totalCreditBase, it.status.name, it.linkedJournalEntryId, it.linkedEntryNumber, it.createdByUserId, it.createdAt, it.approvedByUserId, it.approvedAt, it.syncUuid, it.updatedAt, it.syncStatus.name)
+                },
+                openingBalanceLines = db.openingBalanceDao().getAllLines().map {
+                    OpeningBalanceLineDto(it.id, it.batchId, it.lineOrder, it.accountId, it.currencyCode, it.exchangeRate, it.debitForeign, it.creditForeign, it.debitBase, it.creditBase, it.notes)
+                },
+                accountMappings = db.accountMappingDao().getAllMappings().map {
+                    AccountMappingDto(it.id, it.companyId, it.branchId, it.entityType.name, it.linkRole.name, it.referenceCode, it.referenceNameAr, it.accountId, it.currencyCode, it.isDefault, it.isActive, it.notes, it.syncUuid, it.updatedAt, it.syncStatus.name)
                 }
             )
 
@@ -133,7 +149,7 @@ class BackupManager(
             throw AccountingException.ValidationError("ملف النسخة الاحتياطية تالف أو غير صالح")
         } ?: throw AccountingException.ValidationError("ملف النسخة الاحتياطية فارغ")
 
-        if (envelope.format != "BRAVO_AI_ACCOUNTANT_BACKUP" || envelope.schemaVersion != 1) {
+        if (envelope.format != "BRAVO_AI_ACCOUNTANT_BACKUP" || envelope.schemaVersion !in 1..2) {
             throw AccountingException.ValidationError("تنسيق أو إصدار النسخة الاحتياطية غير مدعوم")
         }
 
@@ -151,6 +167,9 @@ class BackupManager(
         db.withTransaction {
             // Clear child-to-parent respecting foreign keys
             val sqlDb = db.openHelper.writableDatabase
+            sqlDb.execSQL("DELETE FROM opening_balance_lines")
+            sqlDb.execSQL("DELETE FROM opening_balance_batches")
+            sqlDb.execSQL("DELETE FROM account_mappings")
             sqlDb.execSQL("DELETE FROM journal_lines")
             sqlDb.execSQL("DELETE FROM journal_entries")
             sqlDb.execSQL("DELETE FROM accounting_documents")
@@ -212,8 +231,10 @@ class BackupManager(
             }
             // Insert accounts sorted by level so parentId FK is always satisfied
             payload.accounts.sortedBy { it.level }.forEach {
+                val cls = runCatching { AccountClassification.valueOf(it.classification) }
+                    .getOrDefault(AccountClassification.GENERAL)
                 db.accountDao().insertAccount(
-                    AccountEntity(it.id, it.companyId, it.parentId, it.code, it.path, it.level, it.nameAr, it.nameEn, AccountType.valueOf(it.accountType), NormalBalance.valueOf(it.normalBalance), it.isPostable, it.currencyCode, it.requireCostCenter, it.isSystemAccount, it.isActive, it.syncUuid, it.updatedAt, SyncStatus.valueOf(it.syncStatus))
+                    AccountEntity(it.id, it.companyId, it.parentId, it.code, it.path, it.level, it.nameAr, it.nameEn, AccountType.valueOf(it.accountType), cls, NormalBalance.valueOf(it.normalBalance), it.isPostable, it.currencyCode, it.requireCostCenter, it.isSystemAccount, it.isActive, it.notes, it.syncUuid, it.updatedAt, SyncStatus.valueOf(it.syncStatus))
                 )
             }
             payload.documentSequences.forEach {
@@ -236,6 +257,23 @@ class BackupManager(
                     JournalLineEntity(it.id, it.journalEntryId, it.lineOrder, it.accountId, it.costCenterId, it.currencyCode, it.exchangeRate, it.debitForeign, it.creditForeign, it.debitBase, it.creditBase, it.description)
                 }
             )
+            payload.openingBalanceBatches.forEach {
+                db.openingBalanceDao().insertBatch(
+                    OpeningBalanceBatchEntity(it.id, it.companyId, it.branchId, it.fiscalYearId, it.batchNumber, it.asOfDate, it.description, it.totalDebitBase, it.totalCreditBase, OpeningBalanceStatus.valueOf(it.status), it.linkedJournalEntryId, it.linkedEntryNumber, it.createdByUserId, it.createdAt, it.approvedByUserId, it.approvedAt, it.syncUuid, it.updatedAt, SyncStatus.valueOf(it.syncStatus))
+                )
+            }
+            if (payload.openingBalanceLines.isNotEmpty()) {
+                db.openingBalanceDao().insertLines(
+                    payload.openingBalanceLines.map {
+                        OpeningBalanceLineEntity(it.id, it.batchId, it.lineOrder, it.accountId, it.currencyCode, it.exchangeRate, it.debitForeign, it.creditForeign, it.debitBase, it.creditBase, it.notes)
+                    }
+                )
+            }
+            payload.accountMappings.forEach {
+                db.accountMappingDao().insertMapping(
+                    AccountMappingEntity(it.id, it.companyId, it.branchId, LinkEntityType.valueOf(it.entityType), LinkRole.valueOf(it.linkRole), it.referenceCode, it.referenceNameAr, it.accountId, it.currencyCode, it.isDefault, it.isActive, it.notes, it.syncUuid, it.updatedAt, SyncStatus.valueOf(it.syncStatus))
+                )
+            }
             payload.auditLogs.forEach {
                 db.securityDao().insertAuditLog(
                     AuditLogEntity(it.id, it.companyId, it.userId, it.username, AuditAction.valueOf(it.action), it.entityType, it.entityId, it.summaryAr, it.oldValuesJson, it.newValuesJson, it.createdAt)

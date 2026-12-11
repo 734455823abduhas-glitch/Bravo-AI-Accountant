@@ -7,6 +7,7 @@ import com.example.core.date.DateUtils
 import com.example.core.decimal.DecimalMath
 import com.example.data.local.BravoAccountingDatabase
 import com.example.data.local.entity.AccountEntity
+import com.example.data.local.entity.AccountMappingEntity
 import com.example.data.local.entity.AccountingDocumentEntity
 import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.BranchEntity
@@ -18,18 +19,27 @@ import com.example.data.local.entity.FiscalPeriodEntity
 import com.example.data.local.entity.FiscalYearEntity
 import com.example.data.local.entity.JournalEntryWithLines
 import com.example.data.local.entity.JournalLineEntity
+import com.example.data.local.entity.OpeningBalanceBatchWithLines
 import com.example.data.local.entity.UserEntity
+import com.example.data.local.enums.AccountClassification
 import com.example.data.local.enums.AccountType
 import com.example.data.local.enums.ActivityType
 import com.example.data.local.enums.DocumentType
 import com.example.data.local.enums.EntryType
+import com.example.data.local.enums.LinkEntityType
+import com.example.data.local.enums.LinkRole
+import com.example.data.local.enums.NormalBalance
 import com.example.data.repository.BravoRepository
 import com.example.domain.engine.AccountTreeNode
 import com.example.domain.engine.CreateAccountCommand
 import com.example.domain.engine.CreateJournalCommand
 import com.example.domain.engine.DashboardSummary
 import com.example.domain.engine.JournalLineInput
+import com.example.domain.engine.OpeningBalanceLineInput
+import com.example.domain.engine.SaveOpeningBalanceCommand
 import com.example.domain.engine.TrialBalanceReport
+import com.example.domain.engine.UpdateAccountCommand
+import com.example.domain.engine.UpsertAccountMappingCommand
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -55,6 +65,8 @@ data class BravoUiState(
     val fiscalPeriods: List<FiscalPeriodEntity> = emptyList(),
     val accounts: List<AccountEntity> = emptyList(),
     val accountTree: List<AccountTreeNode> = emptyList(),
+    val openingBalanceBatches: List<OpeningBalanceBatchWithLines> = emptyList(),
+    val accountMappings: List<AccountMappingEntity> = emptyList(),
     val documents: List<AccountingDocumentEntity> = emptyList(),
     val journalEntries: List<JournalEntryWithLines> = emptyList(),
     val users: List<UserEntity> = emptyList(),
@@ -141,7 +153,13 @@ class BravoViewModel(application: Application) : AndroidViewModel(application) {
             ) { accounts, docs, entries, postedLines ->
                 CompanyLedgerPart(accounts, docs, entries, postedLines)
             }
-            combine(baseA, baseB) { setup, ledger ->
+            val baseC = combine(
+                repository.observeOpeningBalanceBatches(cid),
+                repository.observeAccountMappings(cid)
+            ) { batches, mappings ->
+                batches to mappings
+            }
+            combine(baseA, baseB, baseC) { setup, ledger, phase2 ->
                 val activeBranch = setup.branches.firstOrNull { it.id == slice.activeBranchId }
                     ?: setup.branches.firstOrNull { it.isMain }
                     ?: setup.branches.firstOrNull()
@@ -153,6 +171,8 @@ class BravoViewModel(application: Application) : AndroidViewModel(application) {
                     fiscalYears = setup.fiscalYears,
                     fiscalPeriods = setup.fiscalPeriods,
                     accounts = ledger.accounts,
+                    openingBalanceBatches = phase2.first,
+                    accountMappings = phase2.second,
                     documents = ledger.documents,
                     journalEntries = ledger.entries,
                     postedLines = ledger.postedLines
@@ -197,6 +217,8 @@ class BravoViewModel(application: Application) : AndroidViewModel(application) {
             fiscalPeriods = data.fiscalPeriods,
             accounts = data.accounts,
             accountTree = tree,
+            openingBalanceBatches = data.openingBalanceBatches,
+            accountMappings = data.accountMappings,
             documents = data.documents,
             journalEntries = data.journalEntries,
             users = session.users,
@@ -360,15 +382,23 @@ class BravoViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    suspend fun suggestNextAccountCode(parentId: Long?): String {
+        val companyId = uiState.value.activeCompany?.id ?: return ""
+        return repository.suggestNextAccountCode(companyId, parentId)
+    }
+
     fun createAccount(
         parentId: Long?,
         code: String,
         nameAr: String,
         nameEn: String,
         accountType: AccountType,
+        classification: AccountClassification = AccountClassification.GENERAL,
+        normalBalance: NormalBalance? = null,
         isPostable: Boolean,
         currencyCode: String?,
         requireCostCenter: Boolean,
+        notes: String? = null,
         onSuccess: () -> Unit = {}
     ) = viewModelScope.launch {
         val company = uiState.value.activeCompany ?: return@launch
@@ -382,9 +412,12 @@ class BravoViewModel(application: Application) : AndroidViewModel(application) {
                     nameAr = nameAr,
                     nameEn = nameEn,
                     accountType = accountType,
+                    classification = classification,
+                    normalBalance = normalBalance,
                     isPostable = isPostable,
                     currencyCode = currencyCode,
                     requireCostCenter = requireCostCenter,
+                    notes = notes,
                     userId = user.id
                 )
             )
@@ -397,12 +430,59 @@ class BravoViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateAccount(
+        accountId: Long,
+        parentId: Long?,
+        code: String,
+        nameAr: String,
+        nameEn: String,
+        accountType: AccountType,
+        classification: AccountClassification,
+        normalBalance: NormalBalance,
+        isPostable: Boolean,
+        currencyCode: String?,
+        requireCostCenter: Boolean,
+        isActive: Boolean,
+        notes: String?,
+        onSuccess: () -> Unit = {}
+    ) = viewModelScope.launch {
+        val company = uiState.value.activeCompany ?: return@launch
+        val user = uiState.value.activeUser ?: return@launch
+        runCatching {
+            repository.updateAccount(
+                UpdateAccountCommand(
+                    accountId = accountId,
+                    companyId = company.id,
+                    parentId = parentId,
+                    code = code,
+                    nameAr = nameAr,
+                    nameEn = nameEn,
+                    accountType = accountType,
+                    classification = classification,
+                    normalBalance = normalBalance,
+                    isPostable = isPostable,
+                    currencyCode = currencyCode,
+                    requireCostCenter = requireCostCenter,
+                    isActive = isActive,
+                    notes = notes,
+                    userId = user.id
+                )
+            )
+        }.onSuccess { acc ->
+            refreshTrialBalance()
+            showMessage("تم تعديل الحساب ${acc.code} - ${acc.nameAr} بنجاح")
+            onSuccess()
+        }.onFailure {
+            showMessage(it.message ?: "تعذر تعديل الحساب", isError = true)
+        }
+    }
+
     fun toggleAccountActive(accountId: Long, active: Boolean) = viewModelScope.launch {
         val user = uiState.value.activeUser ?: return@launch
         runCatching {
             repository.setAccountActive(accountId, active, user.id)
         }.onSuccess {
-            showMessage(if (active) "تم تفعيل الحساب" else "تم إيقاف الحساب")
+            showMessage(if (active) "تم إعادة تفعيل الحساب" else "تم إيقاف الحساب")
         }.onFailure {
             showMessage(it.message ?: "تعذر تحديث حالة الحساب", isError = true)
         }
@@ -416,6 +496,156 @@ class BravoViewModel(application: Application) : AndroidViewModel(application) {
             showMessage("تم حذف الحساب بنجاح")
         }.onFailure {
             showMessage(it.message ?: "تعذر حذف الحساب", isError = true)
+        }
+    }
+
+    suspend fun exportCoaExcel(): Result<ByteArray> {
+        val company = uiState.value.activeCompany
+            ?: return Result.failure(IllegalStateException("لا توجد شركة نشطة"))
+        val user = uiState.value.activeUser
+            ?: return Result.failure(IllegalStateException("لا يوجد مستخدم نشط"))
+        return runCatching {
+            repository.exportCoaExcel(company.id, user.id)
+        }.onSuccess {
+            showMessage("تم تصدير شجرة الحسابات بصيغة Excel بنجاح")
+        }.onFailure {
+            showMessage(it.message ?: "تعذر تصدير ملف Excel", isError = true)
+        }
+    }
+
+    fun importCoaExcel(bytes: ByteArray, updateExisting: Boolean = false) = viewModelScope.launch {
+        val company = uiState.value.activeCompany ?: return@launch
+        val user = uiState.value.activeUser ?: return@launch
+        runCatching {
+            repository.importCoaExcel(company.id, bytes, updateExisting, user.id)
+        }.onSuccess { res ->
+            val errSuffix = if (res.errors.isNotEmpty()) " • أخطاء: ${res.errors.size}" else ""
+            showMessage("استيراد Excel: أضيف ${res.insertedCount}، حُدّث ${res.updatedCount}، تخطي ${res.skippedCount}$errSuffix")
+        }.onFailure {
+            showMessage(it.message ?: "فشل استيراد شجرة الحسابات من Excel", isError = true)
+        }
+    }
+
+    fun saveOpeningBalanceDraft(
+        batchId: Long?,
+        fiscalYearId: Long,
+        asOfDate: Long,
+        description: String,
+        lines: List<OpeningBalanceLineInput>,
+        onSaved: (Long) -> Unit = {}
+    ) = viewModelScope.launch {
+        val company = uiState.value.activeCompany ?: return@launch
+        val branch = uiState.value.activeBranch ?: return@launch
+        val user = uiState.value.activeUser ?: return@launch
+        runCatching {
+            repository.saveOpeningBalanceDraft(
+                SaveOpeningBalanceCommand(
+                    batchId = batchId,
+                    companyId = company.id,
+                    branchId = branch.id,
+                    fiscalYearId = fiscalYearId,
+                    asOfDate = asOfDate,
+                    description = description,
+                    lines = lines,
+                    userId = user.id
+                )
+            )
+        }.onSuccess { saved ->
+            showMessage("تم حفظ مسودة الأرصدة الافتتاحية ${saved.batch.batchNumber}")
+            onSaved(saved.batch.id)
+        }.onFailure {
+            showMessage(it.message ?: "فشل حفظ مسودة الأرصدة الافتتاحية", isError = true)
+        }
+    }
+
+    fun approveOpeningBalance(
+        batchId: Long,
+        postOpeningEntry: Boolean = true,
+        onSuccess: () -> Unit = {}
+    ) = viewModelScope.launch {
+        val user = uiState.value.activeUser ?: return@launch
+        runCatching {
+            repository.approveOpeningBalance(batchId, postOpeningEntry, user.id)
+        }.onSuccess { approved ->
+            refreshTrialBalance()
+            showMessage("تم اعتماد الأرصدة الافتتاحية وربطها بالقيد ${approved.batch.linkedEntryNumber ?: ""}")
+            onSuccess()
+        }.onFailure {
+            showMessage(it.message ?: "تعذر اعتماد الأرصدة الافتتاحية", isError = true)
+        }
+    }
+
+    fun deleteOpeningBalanceDraft(batchId: Long) = viewModelScope.launch {
+        val user = uiState.value.activeUser ?: return@launch
+        runCatching {
+            repository.deleteOpeningBalanceDraft(batchId, user.id)
+        }.onSuccess {
+            showMessage("تم حذف مسودة الأرصدة الافتتاحية")
+        }.onFailure {
+            showMessage(it.message ?: "تعذر حذف المسودة", isError = true)
+        }
+    }
+
+    fun upsertAccountMapping(
+        mappingId: Long?,
+        entityType: LinkEntityType,
+        linkRole: LinkRole,
+        referenceCode: String,
+        referenceNameAr: String,
+        accountId: Long,
+        currencyCode: String?,
+        isDefault: Boolean,
+        notes: String?,
+        onSuccess: () -> Unit = {}
+    ) = viewModelScope.launch {
+        val company = uiState.value.activeCompany ?: return@launch
+        val branch = uiState.value.activeBranch
+        val user = uiState.value.activeUser ?: return@launch
+        runCatching {
+            repository.upsertAccountMapping(
+                UpsertAccountMappingCommand(
+                    mappingId = mappingId,
+                    companyId = company.id,
+                    branchId = branch?.id,
+                    entityType = entityType,
+                    linkRole = linkRole,
+                    referenceCode = referenceCode,
+                    referenceNameAr = referenceNameAr,
+                    accountId = accountId,
+                    currencyCode = currencyCode,
+                    isDefault = isDefault,
+                    isActive = true,
+                    notes = notes,
+                    userId = user.id
+                )
+            )
+        }.onSuccess {
+            showMessage("تم حفظ الربط المحاسبي بنجاح")
+            onSuccess()
+        }.onFailure {
+            showMessage(it.message ?: "تعذر حفظ الربط المحاسبي", isError = true)
+        }
+    }
+
+    fun toggleAccountMappingActive(mappingId: Long, active: Boolean) = viewModelScope.launch {
+        val user = uiState.value.activeUser ?: return@launch
+        runCatching {
+            repository.setAccountMappingActive(mappingId, active, user.id)
+        }.onSuccess {
+            showMessage(if (active) "تم تفعيل الربط المحاسبي" else "تم إيقاف الربط المحاسبي")
+        }.onFailure {
+            showMessage(it.message ?: "تعذر تحديث حالة الربط", isError = true)
+        }
+    }
+
+    fun deleteAccountMapping(mappingId: Long) = viewModelScope.launch {
+        val user = uiState.value.activeUser ?: return@launch
+        runCatching {
+            repository.deleteAccountMapping(mappingId, user.id)
+        }.onSuccess {
+            showMessage("تم حذف الربط المحاسبي")
+        }.onFailure {
+            showMessage(it.message ?: "تعذر حذف الربط المحاسبي", isError = true)
         }
     }
 
@@ -578,6 +808,8 @@ class BravoViewModel(application: Application) : AndroidViewModel(application) {
         val fiscalYears: List<FiscalYearEntity> = emptyList(),
         val fiscalPeriods: List<FiscalPeriodEntity> = emptyList(),
         val accounts: List<AccountEntity> = emptyList(),
+        val openingBalanceBatches: List<OpeningBalanceBatchWithLines> = emptyList(),
+        val accountMappings: List<AccountMappingEntity> = emptyList(),
         val documents: List<AccountingDocumentEntity> = emptyList(),
         val journalEntries: List<JournalEntryWithLines> = emptyList(),
         val postedLines: List<JournalLineEntity> = emptyList()

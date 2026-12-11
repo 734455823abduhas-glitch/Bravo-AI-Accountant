@@ -25,11 +25,20 @@ interface AccountDao {
     @Query("SELECT * FROM accounts WHERE companyId = :companyId AND code = :code LIMIT 1")
     suspend fun getAccountByCode(companyId: Long, code: String): AccountEntity?
 
+    @Query("SELECT * FROM accounts WHERE parentId = :parentId ORDER BY code ASC")
+    suspend fun getChildAccounts(parentId: Long): List<AccountEntity>
+
     @Query("SELECT COUNT(*) FROM accounts WHERE parentId = :accountId")
     suspend fun countChildren(accountId: Long): Int
 
     @Query("SELECT COUNT(*) FROM journal_lines WHERE accountId = :accountId")
     suspend fun countJournalLines(accountId: Long): Int
+
+    @Query("SELECT COUNT(*) FROM opening_balance_lines WHERE accountId = :accountId")
+    suspend fun countOpeningBalanceLines(accountId: Long): Int
+
+    @Query("SELECT COUNT(*) FROM account_mappings WHERE accountId = :accountId")
+    suspend fun countAccountMappings(accountId: Long): Int
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertAccount(account: AccountEntity): Long

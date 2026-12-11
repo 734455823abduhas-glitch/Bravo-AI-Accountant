@@ -13,7 +13,7 @@ class BigDecimalJsonAdapter {
 @JsonClass(generateAdapter = true)
 data class BravoBackupEnvelope(
     val format: String = "BRAVO_AI_ACCOUNTANT_BACKUP",
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = 2,
     val exportedAt: Long,
     val checksumSha256: String,
     val payloadJson: String
@@ -34,7 +34,10 @@ data class BackupPayload(
     val documents: List<AccountingDocumentDto>,
     val journalEntries: List<JournalEntryDto>,
     val journalLines: List<JournalLineDto>,
-    val auditLogs: List<AuditLogDto>
+    val auditLogs: List<AuditLogDto>,
+    val openingBalanceBatches: List<OpeningBalanceBatchDto> = emptyList(),
+    val openingBalanceLines: List<OpeningBalanceLineDto> = emptyList(),
+    val accountMappings: List<AccountMappingDto> = emptyList()
 )
 
 @JsonClass(generateAdapter = true)
@@ -166,12 +169,14 @@ data class AccountDto(
     val nameAr: String,
     val nameEn: String,
     val accountType: String,
+    val classification: String = "GENERAL",
     val normalBalance: String,
     val isPostable: Boolean,
     val currencyCode: String?,
     val requireCostCenter: Boolean,
     val isSystemAccount: Boolean,
     val isActive: Boolean,
+    val notes: String? = null,
     val syncUuid: String,
     val updatedAt: Long,
     val syncStatus: String
@@ -267,4 +272,61 @@ data class AuditLogDto(
     val oldValuesJson: String?,
     val newValuesJson: String?,
     val createdAt: Long
+)
+
+@JsonClass(generateAdapter = true)
+data class OpeningBalanceBatchDto(
+    val id: Long,
+    val companyId: Long,
+    val branchId: Long,
+    val fiscalYearId: Long,
+    val batchNumber: String,
+    val asOfDate: Long,
+    val description: String,
+    val totalDebitBase: BigDecimal,
+    val totalCreditBase: BigDecimal,
+    val status: String,
+    val linkedJournalEntryId: Long?,
+    val linkedEntryNumber: String?,
+    val createdByUserId: Long,
+    val createdAt: Long,
+    val approvedByUserId: Long?,
+    val approvedAt: Long?,
+    val syncUuid: String,
+    val updatedAt: Long,
+    val syncStatus: String
+)
+
+@JsonClass(generateAdapter = true)
+data class OpeningBalanceLineDto(
+    val id: Long,
+    val batchId: Long,
+    val lineOrder: Int,
+    val accountId: Long,
+    val currencyCode: String,
+    val exchangeRate: BigDecimal,
+    val debitForeign: BigDecimal,
+    val creditForeign: BigDecimal,
+    val debitBase: BigDecimal,
+    val creditBase: BigDecimal,
+    val notes: String
+)
+
+@JsonClass(generateAdapter = true)
+data class AccountMappingDto(
+    val id: Long,
+    val companyId: Long,
+    val branchId: Long?,
+    val entityType: String,
+    val linkRole: String,
+    val referenceCode: String,
+    val referenceNameAr: String,
+    val accountId: Long,
+    val currencyCode: String?,
+    val isDefault: Boolean,
+    val isActive: Boolean,
+    val notes: String?,
+    val syncUuid: String,
+    val updatedAt: Long,
+    val syncStatus: String
 )

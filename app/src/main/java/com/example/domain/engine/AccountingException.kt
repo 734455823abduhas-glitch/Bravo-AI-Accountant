@@ -54,8 +54,29 @@ sealed class AccountingException(override val message: String) : Exception(messa
     class AccountHasMovementsCannotBeParent(code: String) :
         AccountingException("الحساب ($code) يحتوي على حركات مالية ولا يمكن تحويله إلى حساب تجميعي")
 
+    class AccountHasChildrenCannotBePostable(code: String) :
+        AccountingException("الحساب ($code) يحتوي على حسابات فرعية ولا يمكن تحويله إلى حساب حركة")
+
+    class AccountCycleNotAllowed(code: String) :
+        AccountingException("لا يمكن جعل الحساب ($code) أباً لنفسه أو لأحد حساباته الفرعية")
+
     class AccountCannotBeDeleted(reason: String) :
         AccountingException("لا يمكن حذف الحساب: $reason")
+
+    class UnbalancedOpeningBalance(debit: BigDecimal, credit: BigDecimal) :
+        AccountingException("الأرصدة الافتتاحية غير متوازنة: إجمالي المدين ($debit) لا يساوي إجمالي الدائن ($credit)")
+
+    class OpeningBalanceAlreadyApproved(batchNumber: String) :
+        AccountingException("تم اعتماد دفعة الأرصدة الافتتاحية ($batchNumber) مسبقاً ولا يمكن تعديلها أو حذفها")
+
+    class OpeningBalanceMinimumLinesRequired :
+        AccountingException("يجب إدخال سطرين متوازنين على الأقل لاعتماد الأرصدة الافتتاحية")
+
+    class DuplicateAccountMapping(entityLabel: String, refCode: String) :
+        AccountingException("يوجد ربط محاسبي مسجل مسبقاً لـ ($entityLabel) بالرمز ($refCode) لنفس الدور المحاسبي")
+
+    class MappingAccountMustBePostable(code: String) :
+        AccountingException("يجب ربط الكيان بحساب حركة نشط وقابل للترحيل؛ الحساب ($code) غير مؤهل")
 
     class MissingExchangeRate(fromCode: String, toCode: String) :
         AccountingException("لا يوجد سعر صرف تاريخي معتمد من $fromCode إلى $toCode في تاريخ العملية")

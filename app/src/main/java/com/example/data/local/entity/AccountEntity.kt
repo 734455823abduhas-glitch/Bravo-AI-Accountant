@@ -5,6 +5,7 @@ import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.example.core.security.SecurityUtils
+import com.example.data.local.enums.AccountClassification
 import com.example.data.local.enums.AccountType
 import com.example.data.local.enums.NormalBalance
 import com.example.data.local.enums.SyncStatus
@@ -42,12 +43,14 @@ data class AccountEntity(
     val nameAr: String,
     val nameEn: String,
     val accountType: AccountType,
+    val classification: AccountClassification = AccountClassification.GENERAL,
     val normalBalance: NormalBalance,
     val isPostable: Boolean,
     val currencyCode: String? = null,
     val requireCostCenter: Boolean = false,
     val isSystemAccount: Boolean = false,
     val isActive: Boolean = true,
+    val notes: String? = null,
     val syncUuid: String = SecurityUtils.newUuid(),
     val updatedAt: Long = System.currentTimeMillis(),
     val syncStatus: SyncStatus = SyncStatus.LOCAL_ONLY

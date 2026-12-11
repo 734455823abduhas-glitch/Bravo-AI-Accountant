@@ -2,6 +2,7 @@ package com.example.data.local.converter
 
 import androidx.room.TypeConverter
 import com.example.core.decimal.DecimalMath
+import com.example.data.local.enums.AccountClassification
 import com.example.data.local.enums.AccountType
 import com.example.data.local.enums.ActivityType
 import com.example.data.local.enums.AuditAction
@@ -10,7 +11,10 @@ import com.example.data.local.enums.DocumentType
 import com.example.data.local.enums.EntryStatus
 import com.example.data.local.enums.EntryType
 import com.example.data.local.enums.FiscalStatus
+import com.example.data.local.enums.LinkEntityType
+import com.example.data.local.enums.LinkRole
 import com.example.data.local.enums.NormalBalance
+import com.example.data.local.enums.OpeningBalanceStatus
 import com.example.data.local.enums.SyncStatus
 import com.example.data.local.enums.UserRole
 import java.math.BigDecimal
@@ -31,6 +35,18 @@ class AccountingConverters {
 
     @TypeConverter fun fromAccountType(v: AccountType): String = v.name
     @TypeConverter fun toAccountType(v: String): AccountType = AccountType.valueOf(v)
+
+    @TypeConverter fun fromAccountClassification(v: AccountClassification): String = v.name
+    @TypeConverter fun toAccountClassification(v: String): AccountClassification = AccountClassification.valueOf(v)
+
+    @TypeConverter fun fromOpeningBalanceStatus(v: OpeningBalanceStatus): String = v.name
+    @TypeConverter fun toOpeningBalanceStatus(v: String): OpeningBalanceStatus = OpeningBalanceStatus.valueOf(v)
+
+    @TypeConverter fun fromLinkEntityType(v: LinkEntityType): String = v.name
+    @TypeConverter fun toLinkEntityType(v: String): LinkEntityType = LinkEntityType.valueOf(v)
+
+    @TypeConverter fun fromLinkRole(v: LinkRole): String = v.name
+    @TypeConverter fun toLinkRole(v: String): LinkRole = LinkRole.valueOf(v)
 
     @TypeConverter fun fromNormalBalance(v: NormalBalance): String = v.name
     @TypeConverter fun toNormalBalance(v: String): NormalBalance = NormalBalance.valueOf(v)

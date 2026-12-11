@@ -5,6 +5,7 @@ import com.example.core.date.DateUtils
 import com.example.core.decimal.DecimalMath
 import com.example.core.security.SecurityUtils
 import com.example.data.local.entity.AccountEntity
+import com.example.data.local.entity.AccountMappingEntity
 import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.BranchEntity
 import com.example.data.local.entity.CompanyEntity
@@ -14,22 +15,33 @@ import com.example.data.local.entity.ExchangeRateEntity
 import com.example.data.local.entity.FiscalPeriodEntity
 import com.example.data.local.entity.FiscalYearEntity
 import com.example.data.local.entity.UserEntity
+import com.example.data.local.enums.AccountClassification
 import com.example.data.local.enums.AccountType
 import com.example.data.local.enums.ActivityType
 import com.example.data.local.enums.AuditAction
 import com.example.data.local.enums.FiscalStatus
+import com.example.data.local.enums.LinkEntityType
+import com.example.data.local.enums.LinkRole
 import com.example.data.local.enums.NormalBalance
 import com.example.data.local.enums.UserRole
 
 /**
  * Seeds foundational ERP configuration (currencies, RBAC users, default company,
- * 12-month fiscal year, and multi-level hierarchical Chart of Accounts) atomically on first launch.
+ * 12-month fiscal year, comprehensive multi-level hierarchical Chart of Accounts,
+ * and default subledger account mappings) atomically on first launch.
  */
 class DatabaseSeeder(private val db: BravoAccountingDatabase) {
 
     suspend fun ensureInitialized() {
         db.withTransaction {
-            if (db.organizationDao().getAllCompanies().isNotEmpty()) {
+            val existingCompanies = db.organizationDao().getAllCompanies()
+            if (existingCompanies.isNotEmpty()) {
+                // Ensure newly added Phase 2 mappings exist after v1 -> v2 migration
+                existingCompanies.forEach { company ->
+                    if (db.accountMappingDao().getMappingsForCompany(company.id).isEmpty()) {
+                        seedDefaultAccountMappings(company.id)
+                    }
+                }
                 return@withTransaction
             }
 
@@ -193,8 +205,9 @@ class DatabaseSeeder(private val db: BravoAccountingDatabase) {
                 )
             }
 
-            // 7. Standard Multi-Level ERP Chart of Accounts (Unlimited Depth Ready)
+            // 7. Standard Multi-Level ERP Chart of Accounts + Default Account Links
             seedDefaultChartOfAccounts(companyId)
+            seedDefaultAccountMappings(companyId)
 
             db.securityDao().insertAuditLog(
                 AuditLogEntity(
@@ -204,7 +217,7 @@ class DatabaseSeeder(private val db: BravoAccountingDatabase) {
                     action = AuditAction.CREATE,
                     entityType = "SystemInit",
                     entityId = companyId.toString(),
-                    summaryAr = "تهيئة النظام المحاسبي الأساسي وشجرة الحسابات والفترات المالية للسنة $currentYear"
+                    summaryAr = "تهيئة النظام المحاسبي الأساسي وشجرة الحسابات القياسية والربط المحاسبي للسنة $currentYear"
                 )
             )
         }
@@ -219,9 +232,12 @@ class DatabaseSeeder(private val db: BravoAccountingDatabase) {
             nameAr: String,
             nameEn: String,
             type: AccountType,
+            classification: AccountClassification,
             isPostable: Boolean,
+            normalBalance: NormalBalance = type.defaultNormalBalance,
             requireCostCenter: Boolean = false,
-            isSystemAccount: Boolean = true
+            isSystemAccount: Boolean = true,
+            notes: String? = null
         ): AccountEntity {
             val level = (parent?.level ?: 0) + 1
             val path = if (parent == null) "/$code/" else "${parent.path}$code/"
@@ -234,54 +250,161 @@ class DatabaseSeeder(private val db: BravoAccountingDatabase) {
                 nameAr = nameAr,
                 nameEn = nameEn,
                 accountType = type,
-                normalBalance = type.defaultNormalBalance,
+                classification = classification,
+                normalBalance = normalBalance,
                 isPostable = isPostable,
                 requireCostCenter = requireCostCenter,
-                isSystemAccount = isSystemAccount
+                isSystemAccount = isSystemAccount,
+                notes = notes
             )
             val id = accountDao.insertAccount(entity)
             return entity.copy(id = id)
         }
 
-        // Level 1: 1 Assets
-        val assets = addNode(null, "1", "الأصول", "Assets", AccountType.ASSET, false)
-        val currentAssets = addNode(assets, "11", "الأصول المتداولة", "Current Assets", AccountType.ASSET, false)
-        val cashAndBanks = addNode(currentAssets, "1101", "النقدية والبنوك", "Cash & Banks", AccountType.ASSET, false)
-        addNode(cashAndBanks, "110101", "الصندوق الرئيسي", "Main Cashbox", AccountType.ASSET, true)
-        addNode(cashAndBanks, "110102", "البنك الأهلي - جاري", "National Bank Current", AccountType.ASSET, true)
-        val receivables = addNode(currentAssets, "1102", "العملاء والذمم المدينة", "Accounts Receivable", AccountType.ASSET, false)
-        addNode(receivables, "110201", "ذمم العملاء التجاريين", "Trade Receivables", AccountType.ASSET, true)
-        val inventory = addNode(currentAssets, "1103", "المخزون السلعي", "Inventory", AccountType.ASSET, false)
-        addNode(inventory, "110301", "مخزون البضاعة الجاهزة", "Finished Goods Inventory", AccountType.ASSET, true)
-        val fixedAssets = addNode(assets, "12", "الأصول غير المتداولة", "Non-Current Assets", AccountType.ASSET, false)
-        addNode(fixedAssets, "1201", "الأثاث والمعدات", "Furniture & Equipment", AccountType.ASSET, true)
+        // 1. الأصول (Assets)
+        val assets = addNode(null, "1", "الأصول", "Assets", AccountType.ASSET, AccountClassification.GENERAL, false)
+        val currentAssets = addNode(assets, "11", "الأصول المتداولة", "Current Assets", AccountType.ASSET, AccountClassification.CURRENT_ASSET, false)
+        val cashGroup = addNode(currentAssets, "1101", "النقدية والصناديق", "Cash & Cashboxes", AccountType.ASSET, AccountClassification.CASH_ON_HAND, false)
+        addNode(cashGroup, "110101", "الصندوق الرئيسي", "Main Cashbox", AccountType.ASSET, AccountClassification.CASH_ON_HAND, true)
+        addNode(cashGroup, "110102", "صندوق المصروفات النثرية", "Petty Cashbox", AccountType.ASSET, AccountClassification.CASH_ON_HAND, true)
 
-        // Level 1: 2 Liabilities
-        val liabilities = addNode(null, "2", "الالتزامات", "Liabilities", AccountType.LIABILITY, false)
-        val currentLiab = addNode(liabilities, "21", "الالتزامات المتداولة", "Current Liabilities", AccountType.LIABILITY, false)
-        val payables = addNode(currentLiab, "2101", "الموردون والذمم الدائنة", "Accounts Payable", AccountType.LIABILITY, false)
-        addNode(payables, "210101", "ذمم الموردين", "Trade Payables", AccountType.LIABILITY, true)
-        val taxes = addNode(currentLiab, "2102", "الضرائب المستحقة", "Taxes Payable", AccountType.LIABILITY, false)
-        addNode(taxes, "210201", "ضريبة القيمة المضافة المستحقة", "VAT Payable", AccountType.LIABILITY, true)
+        val bankGroup = addNode(currentAssets, "1102", "البنوك", "Banks", AccountType.ASSET, AccountClassification.BANK_ACCOUNT, false)
+        addNode(bankGroup, "110201", "البنك الأهلي - الحساب الجاري", "National Bank Current Account", AccountType.ASSET, AccountClassification.BANK_ACCOUNT, true)
+        addNode(bankGroup, "110202", "بنك الراجحي - حساب الشركة", "Al Rajhi Corporate Account", AccountType.ASSET, AccountClassification.BANK_ACCOUNT, true)
 
-        // Level 1: 3 Equity
-        val equity = addNode(null, "3", "حقوق الملكية", "Equity", AccountType.EQUITY, false)
-        addNode(equity, "3101", "رأس المال المدفوع", "Paid-in Capital", AccountType.EQUITY, true)
-        addNode(equity, "3102", "الأرباح المبقاة", "Retained Earnings", AccountType.EQUITY, true)
+        val customersGroup = addNode(currentAssets, "1103", "العملاء", "Customers", AccountType.ASSET, AccountClassification.ACCOUNTS_RECEIVABLE, false)
+        addNode(customersGroup, "110301", "ذمم العملاء التجاريين", "Trade Receivables", AccountType.ASSET, AccountClassification.ACCOUNTS_RECEIVABLE, true)
 
-        // Level 1: 4 Revenues
-        val revenues = addNode(null, "4", "الإيرادات", "Revenues", AccountType.REVENUE, false)
-        val salesRev = addNode(revenues, "41", "إيرادات النشاط الرئيسي", "Operating Revenues", AccountType.REVENUE, false)
-        addNode(salesRev, "4101", "إيرادات المبيعات", "Sales Revenue", AccountType.REVENUE, true)
-        addNode(salesRev, "4102", "إيرادات الخدمات الاستشارية", "Service Revenue", AccountType.REVENUE, true)
+        val inventoryGroup = addNode(currentAssets, "1104", "المخزون", "Inventory", AccountType.ASSET, AccountClassification.INVENTORY, false)
+        addNode(inventoryGroup, "110401", "مخزون البضاعة الجاهزة", "Finished Goods Inventory", AccountType.ASSET, AccountClassification.INVENTORY, true)
+        addNode(inventoryGroup, "110402", "مخزون المواد الخام", "Raw Materials Inventory", AccountType.ASSET, AccountClassification.INVENTORY, true)
 
-        // Level 1: 5 Expenses
-        val expenses = addNode(null, "5", "المصروفات", "Expenses", AccountType.EXPENSE, false)
-        val cogs = addNode(expenses, "51", "تكلفة الإيرادات", "Cost of Revenue", AccountType.EXPENSE, false)
-        addNode(cogs, "5101", "تكلفة البضاعة المباعة", "Cost of Goods Sold", AccountType.EXPENSE, true)
-        val opex = addNode(expenses, "52", "المصروفات الإدارية والعمومية", "G&A Expenses", AccountType.EXPENSE, false)
-        addNode(opex, "5201", "الرواتب والأجور", "Salaries & Wages", AccountType.EXPENSE, true)
-        addNode(opex, "5202", "الإيجارات والمرافق", "Rent & Utilities", AccountType.EXPENSE, true)
-        addNode(opex, "5203", "مصروفات تشغيلية متنوعة", "Misc Operating Expenses", AccountType.EXPENSE, true)
+        val fixedAssets = addNode(assets, "12", "الأصول الثابتة", "Fixed Assets", AccountType.ASSET, AccountClassification.FIXED_ASSET, false)
+        addNode(fixedAssets, "1201", "الأراضي والمباني", "Land & Buildings", AccountType.ASSET, AccountClassification.FIXED_ASSET, true)
+        addNode(fixedAssets, "1202", "الأثاث والمعدات المكتبية", "Furniture & Equipment", AccountType.ASSET, AccountClassification.FIXED_ASSET, true)
+        addNode(fixedAssets, "1203", "الآلات وخطوط الإنتاج", "Machinery & Equipment", AccountType.ASSET, AccountClassification.FIXED_ASSET, true)
+
+        val accumDep = addNode(
+            assets, "13", "مجمع الإهلاك", "Accumulated Depreciation",
+            AccountType.ASSET, AccountClassification.CONTRA_ASSET, false,
+            normalBalance = NormalBalance.CREDIT,
+            notes = "حساب مقابل للأصول طبيعته دائن"
+        )
+        addNode(accumDep, "1301", "مجمع إهلاك المباني والمعدات", "Accumulated Dep. - Equipment & Buildings", AccountType.ASSET, AccountClassification.CONTRA_ASSET, true, normalBalance = NormalBalance.CREDIT)
+
+        // 2. الخصوم (Liabilities)
+        val liabilities = addNode(null, "2", "الخصوم", "Liabilities", AccountType.LIABILITY, AccountClassification.GENERAL, false)
+        val currentLiab = addNode(liabilities, "21", "الخصوم المتداولة", "Current Liabilities", AccountType.LIABILITY, AccountClassification.CURRENT_LIABILITY, false)
+        val suppliersGroup = addNode(currentLiab, "2101", "الموردون", "Suppliers", AccountType.LIABILITY, AccountClassification.ACCOUNTS_PAYABLE, false)
+        addNode(suppliersGroup, "210101", "ذمم الموردين التجاريين", "Trade Payables", AccountType.LIABILITY, AccountClassification.ACCOUNTS_PAYABLE, true)
+
+        val taxes = addNode(currentLiab, "2102", "الضرائب المستحقة", "Taxes Payable", AccountType.LIABILITY, AccountClassification.CURRENT_LIABILITY, false)
+        addNode(taxes, "210201", "ضريبة القيمة المضافة المستحقة", "VAT Payable", AccountType.LIABILITY, AccountClassification.CURRENT_LIABILITY, true)
+
+        val shortLoans = addNode(currentLiab, "2103", "القروض", "Loans", AccountType.LIABILITY, AccountClassification.SHORT_TERM_LOAN, false)
+        addNode(shortLoans, "210301", "قروض وتسهيلات قصيرة الأجل", "Short-Term Loans", AccountType.LIABILITY, AccountClassification.SHORT_TERM_LOAN, true)
+
+        val longTermLiab = addNode(liabilities, "22", "الخصوم طويلة الأجل", "Long-Term Liabilities", AccountType.LIABILITY, AccountClassification.LONG_TERM_LIABILITY, false)
+        addNode(longTermLiab, "2201", "قروض وتسهيلات طويلة الأجل", "Long-Term Bank Loans", AccountType.LIABILITY, AccountClassification.LONG_TERM_LIABILITY, true)
+
+        // 3. حقوق الملكية (Equity)
+        val equity = addNode(null, "3", "حقوق الملكية", "Equity", AccountType.EQUITY, AccountClassification.GENERAL, false)
+        val capitalGroup = addNode(equity, "31", "رأس المال", "Capital", AccountType.EQUITY, AccountClassification.CAPITAL, false)
+        addNode(capitalGroup, "3101", "رأس المال المدفوع", "Paid-in Capital", AccountType.EQUITY, AccountClassification.CAPITAL, true)
+
+        val reservesGroup = addNode(equity, "32", "الاحتياطيات", "Reserves", AccountType.EQUITY, AccountClassification.RESERVES, false)
+        addNode(reservesGroup, "3201", "الاحتياطي النظامي", "Statutory Reserve", AccountType.EQUITY, AccountClassification.RESERVES, true)
+
+        val retainedGroup = addNode(equity, "33", "الأرباح والخسائر المرحلة", "Retained Earnings & Losses", AccountType.EQUITY, AccountClassification.RETAINED_EARNINGS, false)
+        addNode(retainedGroup, "3301", "الأرباح والخسائر المرحلة", "Retained Earnings", AccountType.EQUITY, AccountClassification.RETAINED_EARNINGS, true)
+
+        val netIncomeGroup = addNode(equity, "34", "صافي الربح والخسارة", "Net Profit & Loss", AccountType.EQUITY, AccountClassification.NET_INCOME, false)
+        addNode(netIncomeGroup, "3401", "صافي الربح والخسارة للفترة", "Current Year Net Income", AccountType.EQUITY, AccountClassification.NET_INCOME, true)
+
+        // 4. الإيرادات (Revenues)
+        val revenues = addNode(null, "4", "الإيرادات", "Revenues", AccountType.REVENUE, AccountClassification.GENERAL, false)
+        val salesRev = addNode(revenues, "41", "المبيعات", "Sales", AccountType.REVENUE, AccountClassification.SALES_REVENUE, false)
+        addNode(salesRev, "4101", "إيرادات المبيعات", "Sales Revenue", AccountType.REVENUE, AccountClassification.SALES_REVENUE, true)
+
+        val serviceRev = addNode(revenues, "42", "إيرادات الخدمات", "Service Revenues", AccountType.REVENUE, AccountClassification.SERVICE_REVENUE, false)
+        addNode(serviceRev, "4201", "إيرادات الخدمات والاستشارات", "Consulting & Service Revenue", AccountType.REVENUE, AccountClassification.SERVICE_REVENUE, true)
+
+        val otherRev = addNode(revenues, "43", "الإيرادات الأخرى", "Other Revenues", AccountType.REVENUE, AccountClassification.OTHER_REVENUE, false)
+        addNode(otherRev, "4301", "إيرادات متنوعة وأخرى", "Miscellaneous Other Revenues", AccountType.REVENUE, AccountClassification.OTHER_REVENUE, true)
+
+        // 5. المصروفات (Expenses)
+        val expenses = addNode(null, "5", "المصروفات", "Expenses", AccountType.EXPENSE, AccountClassification.GENERAL, false)
+        val adminExp = addNode(expenses, "51", "المصروفات الإدارية", "Administrative Expenses", AccountType.EXPENSE, AccountClassification.ADMIN_EXPENSE, false)
+        addNode(adminExp, "5101", "مصروفات إدارية وعمومية", "General & Administrative Expenses", AccountType.EXPENSE, AccountClassification.ADMIN_EXPENSE, true)
+
+        val opExp = addNode(expenses, "52", "المصروفات التشغيلية", "Operating Expenses", AccountType.EXPENSE, AccountClassification.OPERATING_EXPENSE, false)
+        addNode(opExp, "5201", "الإيجارات والكهرباء والمرافق", "Rent & Utilities", AccountType.EXPENSE, AccountClassification.OPERATING_EXPENSE, true)
+        addNode(opExp, "5202", "مصروف الإهلاك والصيانة", "Depreciation & Maintenance", AccountType.EXPENSE, AccountClassification.OPERATING_EXPENSE, true)
+
+        val payrollExp = addNode(expenses, "53", "الرواتب والأجور", "Salaries & Wages", AccountType.EXPENSE, AccountClassification.PAYROLL_EXPENSE, false)
+        addNode(payrollExp, "5301", "الرواتب والأجور والبدلات", "Salaries, Wages & Allowances", AccountType.EXPENSE, AccountClassification.PAYROLL_EXPENSE, true)
+
+        val sellingExp = addNode(expenses, "54", "المصروفات البيعية", "Selling Expenses", AccountType.EXPENSE, AccountClassification.SELLING_EXPENSE, false)
+        addNode(sellingExp, "5401", "مصروفات البيع والتسويق والشحن", "Selling, Marketing & Freight", AccountType.EXPENSE, AccountClassification.SELLING_EXPENSE, true)
+
+        // 6. تكلفة المبيعات والإنتاج (Cost of Sales & Production)
+        val cogsRoot = addNode(null, "6", "تكلفة المبيعات والإنتاج", "Cost of Sales & Production", AccountType.COST_OF_SALES, AccountClassification.GENERAL, false)
+        val cogsGroup = addNode(cogsRoot, "61", "تكلفة المبيعات", "Cost of Goods Sold", AccountType.COST_OF_SALES, AccountClassification.COGS, false)
+        addNode(cogsGroup, "6101", "تكلفة البضاعة المباعة", "Cost of Goods Sold", AccountType.COST_OF_SALES, AccountClassification.COGS, true)
+
+        val prodGroup = addNode(cogsRoot, "62", "تكلفة الإنتاج", "Production Costs", AccountType.COST_OF_SALES, AccountClassification.PRODUCTION_COST, false)
+        addNode(prodGroup, "6201", "تكلفة المواد المباشرة والتصنيع", "Direct Materials & Manufacturing", AccountType.COST_OF_SALES, AccountClassification.PRODUCTION_COST, true)
+    }
+
+    suspend fun seedDefaultAccountMappings(companyId: Long) {
+        val accountDao = db.accountDao()
+        val mappingDao = db.accountMappingDao()
+        val accountsByCode = accountDao.getAccountsForCompany(companyId).associateBy { it.code }
+        val mainBranchId = db.organizationDao().getAllBranches()
+            .firstOrNull { it.companyId == companyId && it.isMain }?.id
+
+        suspend fun linkIfFound(
+            type: LinkEntityType,
+            role: LinkRole,
+            refCode: String,
+            refNameAr: String,
+            accountCode: String,
+            notes: String? = null
+        ) {
+            val acc = accountsByCode[accountCode] ?: return
+            if (!acc.isPostable) return
+            if (mappingDao.findDuplicate(companyId, type, refCode, role) != null) return
+            mappingDao.insertMapping(
+                AccountMappingEntity(
+                    companyId = companyId,
+                    branchId = mainBranchId,
+                    entityType = type,
+                    linkRole = role,
+                    referenceCode = refCode,
+                    referenceNameAr = refNameAr,
+                    accountId = acc.id,
+                    currencyCode = acc.currencyCode,
+                    isDefault = true,
+                    isActive = true,
+                    notes = notes
+                )
+            )
+        }
+
+        // العملاء
+        linkIfFound(LinkEntityType.CUSTOMER, LinkRole.PRIMARY_CONTROL, "CUST-DEFAULT", "حساب مراقبة العملاء العام", "110301", "ربط آلي لفواتير المبيعات الآجلة وسندات القبض")
+        // الموردون
+        linkIfFound(LinkEntityType.SUPPLIER, LinkRole.PRIMARY_CONTROL, "SUP-DEFAULT", "حساب مراقبة الموردين العام", "210101", "ربط آلي لفواتير المشتريات الآجلة وسندات الصرف")
+        // الصناديق
+        linkIfFound(LinkEntityType.CASHBOX, LinkRole.PRIMARY_CONTROL, "CASH-MAIN", "الصندوق الرئيسي للمنشأة", "110101", "الربط الافتراضي للمقبوضات والمدفوعات النقدية")
+        // البنوك
+        linkIfFound(LinkEntityType.BANK, LinkRole.PRIMARY_CONTROL, "BANK-NCB", "حساب البنك الأهلي الجاري", "110201", "الربط الافتراضي للتحويلات والشيكات البنكية")
+        // المخزون
+        linkIfFound(LinkEntityType.INVENTORY, LinkRole.PRIMARY_CONTROL, "WH-MAIN", "المستودع الرئيسي للبضاعة الجاهزة", "110401", "حساب أصل المخزون في المخزن الرئيسي")
+        linkIfFound(LinkEntityType.INVENTORY, LinkRole.COST_OR_EXPENSE, "WH-MAIN", "المستودع الرئيسي للبضاعة الجاهزة", "6101", "حساب تكلفة المبيعات عند الصرف المخزني")
+        // الأصول الثابتة
+        linkIfFound(LinkEntityType.FIXED_ASSET, LinkRole.PRIMARY_CONTROL, "FA-EQUIP", "مجموعة الأثاث والمعدات المكتبية", "1202", "حساب التكلفة التاريخية للأصل الثابت")
+        linkIfFound(LinkEntityType.FIXED_ASSET, LinkRole.ACCUMULATED_DEPRECIATION, "FA-EQUIP", "مجموعة الأثاث والمعدات المكتبية", "1301", "حساب مجمع الإهلاك المتراكم للأصل")
+        linkIfFound(LinkEntityType.FIXED_ASSET, LinkRole.COST_OR_EXPENSE, "FA-EQUIP", "مجموعة الأثاث والمعدات المكتبية", "5202", "حساب مصروف الإهلاك الدوري")
     }
 }

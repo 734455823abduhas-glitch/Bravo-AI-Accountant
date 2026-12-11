@@ -1,9 +1,13 @@
 package com.example.domain.engine
 
 import com.example.data.local.entity.AccountEntity
+import com.example.data.local.enums.AccountClassification
 import com.example.data.local.enums.AccountType
 import com.example.data.local.enums.DocumentType
 import com.example.data.local.enums.EntryType
+import com.example.data.local.enums.LinkEntityType
+import com.example.data.local.enums.LinkRole
+import com.example.data.local.enums.NormalBalance
 import java.math.BigDecimal
 
 data class JournalLineInput(
@@ -38,9 +42,73 @@ data class CreateAccountCommand(
     val nameAr: String,
     val nameEn: String,
     val accountType: AccountType,
+    val classification: AccountClassification = AccountClassification.GENERAL,
+    val normalBalance: NormalBalance? = null,
     val isPostable: Boolean,
     val currencyCode: String? = null,
     val requireCostCenter: Boolean = false,
+    val notes: String? = null,
+    val userId: Long
+)
+
+data class UpdateAccountCommand(
+    val accountId: Long,
+    val companyId: Long,
+    val parentId: Long?,
+    val code: String,
+    val nameAr: String,
+    val nameEn: String,
+    val accountType: AccountType,
+    val classification: AccountClassification,
+    val normalBalance: NormalBalance,
+    val isPostable: Boolean,
+    val currencyCode: String?,
+    val requireCostCenter: Boolean,
+    val isActive: Boolean,
+    val notes: String?,
+    val userId: Long
+)
+
+data class CoaExcelImportResult(
+    val insertedCount: Int,
+    val updatedCount: Int,
+    val skippedCount: Int,
+    val errors: List<String> = emptyList()
+)
+
+data class OpeningBalanceLineInput(
+    val accountId: Long,
+    val currencyCode: String,
+    val exchangeRate: BigDecimal? = null,
+    val debitForeign: BigDecimal,
+    val creditForeign: BigDecimal,
+    val notes: String = ""
+)
+
+data class SaveOpeningBalanceCommand(
+    val batchId: Long? = null,
+    val companyId: Long,
+    val branchId: Long,
+    val fiscalYearId: Long,
+    val asOfDate: Long,
+    val description: String,
+    val lines: List<OpeningBalanceLineInput>,
+    val userId: Long
+)
+
+data class UpsertAccountMappingCommand(
+    val mappingId: Long? = null,
+    val companyId: Long,
+    val branchId: Long? = null,
+    val entityType: LinkEntityType,
+    val linkRole: LinkRole = LinkRole.PRIMARY_CONTROL,
+    val referenceCode: String,
+    val referenceNameAr: String,
+    val accountId: Long,
+    val currencyCode: String? = null,
+    val isDefault: Boolean = true,
+    val isActive: Boolean = true,
+    val notes: String? = null,
     val userId: Long
 )
 

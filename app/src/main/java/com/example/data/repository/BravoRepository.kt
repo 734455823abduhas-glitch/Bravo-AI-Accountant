@@ -11,6 +11,7 @@ import com.example.data.backup.BackupManager
 import com.example.data.local.BravoAccountingDatabase
 import com.example.data.local.DatabaseSeeder
 import com.example.data.local.entity.AccountEntity
+import com.example.data.local.entity.AccountMappingEntity
 import com.example.data.local.entity.AccountingDocumentEntity
 import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.BranchEntity
@@ -22,19 +23,26 @@ import com.example.data.local.entity.FiscalPeriodEntity
 import com.example.data.local.entity.FiscalYearEntity
 import com.example.data.local.entity.JournalEntryWithLines
 import com.example.data.local.entity.JournalLineEntity
+import com.example.data.local.entity.OpeningBalanceBatchWithLines
 import com.example.data.local.entity.UserEntity
 import com.example.data.local.enums.ActivityType
 import com.example.data.local.enums.AuditAction
 import com.example.data.local.enums.FiscalStatus
 import com.example.data.local.enums.Permission
+import com.example.domain.engine.AccountLinkingEngine
 import com.example.domain.engine.AccountingEngine
 import com.example.domain.engine.AccountingException
 import com.example.domain.engine.ChartOfAccountsEngine
+import com.example.domain.engine.CoaExcelImportResult
 import com.example.domain.engine.CreateAccountCommand
 import com.example.domain.engine.CreateJournalCommand
 import com.example.domain.engine.JournalLineInput
+import com.example.domain.engine.OpeningBalanceEngine
 import com.example.domain.engine.PermissionGuard
+import com.example.domain.engine.SaveOpeningBalanceCommand
 import com.example.domain.engine.TrialBalanceReport
+import com.example.domain.engine.UpdateAccountCommand
+import com.example.domain.engine.UpsertAccountMappingCommand
 import com.example.domain.future.DefaultReportExportGateway
 import com.example.domain.future.ReportExportGateway
 import kotlinx.coroutines.flow.Flow
@@ -51,6 +59,8 @@ class BravoRepository(
     val permissionGuard = PermissionGuard(db.securityDao())
     val accountingEngine = AccountingEngine(db, permissionGuard)
     val chartOfAccountsEngine = ChartOfAccountsEngine(db, permissionGuard)
+    val openingBalanceEngine = OpeningBalanceEngine(db, permissionGuard, accountingEngine)
+    val accountLinkingEngine = AccountLinkingEngine(db, permissionGuard)
     val backupManager = BackupManager(db, permissionGuard)
     val reportExportGateway: ReportExportGateway = DefaultReportExportGateway()
 
@@ -110,6 +120,10 @@ class BravoRepository(
     fun observeFiscalYears(companyId: Long): Flow<List<FiscalYearEntity>> = db.fiscalDao().observeFiscalYears(companyId)
     fun observeFiscalPeriods(companyId: Long): Flow<List<FiscalPeriodEntity>> = db.fiscalDao().observePeriodsForCompany(companyId)
     fun observeAccounts(companyId: Long): Flow<List<AccountEntity>> = db.accountDao().observeAccounts(companyId)
+    fun observeOpeningBalanceBatches(companyId: Long): Flow<List<OpeningBalanceBatchWithLines>> =
+        db.openingBalanceDao().observeBatchesWithLines(companyId)
+    fun observeAccountMappings(companyId: Long): Flow<List<AccountMappingEntity>> =
+        db.accountMappingDao().observeMappings(companyId)
     fun observeDocuments(companyId: Long): Flow<List<AccountingDocumentEntity>> = db.journalDao().observeDocuments(companyId)
     fun observeJournalEntries(companyId: Long): Flow<List<JournalEntryWithLines>> = db.journalDao().observeEntriesWithLines(companyId)
     fun observePostedLines(companyId: Long): Flow<List<JournalLineEntity>> = db.journalDao().observePostedLines(companyId)
@@ -189,6 +203,7 @@ class BravoRepository(
                 )
             }
             seeder.seedDefaultChartOfAccounts(companyId)
+            seeder.seedDefaultAccountMappings(companyId)
 
             db.securityDao().insertAuditLog(
                 AuditLogEntity(
@@ -334,15 +349,54 @@ class BravoRepository(
         }
     }
 
-    // Delegations to Accounting Engine & COA Engine
+    // Delegations to Accounting Engine, COA Engine, Opening Balance Engine & Account Linking
+    suspend fun suggestNextAccountCode(companyId: Long, parentId: Long?): String =
+        chartOfAccountsEngine.suggestNextCode(companyId, parentId)
+
     suspend fun createAccount(command: CreateAccountCommand): AccountEntity =
         chartOfAccountsEngine.createAccount(command)
+
+    suspend fun updateAccount(command: UpdateAccountCommand): AccountEntity =
+        chartOfAccountsEngine.updateAccount(command)
 
     suspend fun setAccountActive(accountId: Long, isActive: Boolean, userId: Long) =
         chartOfAccountsEngine.setAccountActive(accountId, isActive, userId)
 
     suspend fun deleteAccount(accountId: Long, userId: Long) =
         chartOfAccountsEngine.deleteAccount(accountId, userId)
+
+    suspend fun exportCoaExcel(companyId: Long, userId: Long): ByteArray =
+        chartOfAccountsEngine.exportChartOfAccountsExcel(companyId, userId)
+
+    suspend fun importCoaExcel(
+        companyId: Long,
+        bytes: ByteArray,
+        updateExisting: Boolean,
+        userId: Long
+    ): CoaExcelImportResult =
+        chartOfAccountsEngine.importChartOfAccountsExcel(companyId, bytes, updateExisting, userId)
+
+    suspend fun saveOpeningBalanceDraft(command: SaveOpeningBalanceCommand): OpeningBalanceBatchWithLines =
+        openingBalanceEngine.saveDraftBatch(command)
+
+    suspend fun approveOpeningBalance(
+        batchId: Long,
+        postOpeningEntry: Boolean,
+        userId: Long
+    ): OpeningBalanceBatchWithLines =
+        openingBalanceEngine.approveBatch(batchId, postOpeningEntry, userId)
+
+    suspend fun deleteOpeningBalanceDraft(batchId: Long, userId: Long) =
+        openingBalanceEngine.deleteDraftBatch(batchId, userId)
+
+    suspend fun upsertAccountMapping(command: UpsertAccountMappingCommand): AccountMappingEntity =
+        accountLinkingEngine.upsertMapping(command)
+
+    suspend fun setAccountMappingActive(mappingId: Long, isActive: Boolean, userId: Long) =
+        accountLinkingEngine.setMappingActive(mappingId, isActive, userId)
+
+    suspend fun deleteAccountMapping(mappingId: Long, userId: Long) =
+        accountLinkingEngine.deleteMapping(mappingId, userId)
 
     suspend fun createJournalEntry(command: CreateJournalCommand): JournalEntryWithLines =
         accountingEngine.createJournalEntry(command)

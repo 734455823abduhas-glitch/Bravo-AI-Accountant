@@ -13,10 +13,60 @@ enum class FiscalStatus(val labelAr: String) {
 
 enum class AccountType(val labelAr: String, val defaultNormalBalance: NormalBalance) {
     ASSET("الأصول", NormalBalance.DEBIT),
-    LIABILITY("الالتزامات", NormalBalance.CREDIT),
+    LIABILITY("الخصوم", NormalBalance.CREDIT),
     EQUITY("حقوق الملكية", NormalBalance.CREDIT),
     REVENUE("الإيرادات", NormalBalance.CREDIT),
-    EXPENSE("المصروفات", NormalBalance.DEBIT)
+    EXPENSE("المصروفات", NormalBalance.DEBIT),
+    COST_OF_SALES("تكلفة المبيعات والإنتاج", NormalBalance.DEBIT)
+}
+
+enum class AccountClassification(val labelAr: String, val recommendedType: AccountType?) {
+    GENERAL("تصنيف عام", null),
+    CURRENT_ASSET("أصل متداول", AccountType.ASSET),
+    CASH_ON_HAND("نقدية وصناديق", AccountType.ASSET),
+    BANK_ACCOUNT("بنوك وحسابات جارية", AccountType.ASSET),
+    ACCOUNTS_RECEIVABLE("العملاء والذمم المدينة", AccountType.ASSET),
+    INVENTORY("المخزون", AccountType.ASSET),
+    FIXED_ASSET("أصل ثابت", AccountType.ASSET),
+    CONTRA_ASSET("مجمع إهلاك / مقابل أصل", AccountType.ASSET),
+    CURRENT_LIABILITY("خصم متداول", AccountType.LIABILITY),
+    ACCOUNTS_PAYABLE("الموردون والذمم الدائنة", AccountType.LIABILITY),
+    SHORT_TERM_LOAN("قروض قصيرة الأجل", AccountType.LIABILITY),
+    LONG_TERM_LIABILITY("خصوم طويلة الأجل", AccountType.LIABILITY),
+    CAPITAL("رأس المال", AccountType.EQUITY),
+    RESERVES("الاحتياطيات", AccountType.EQUITY),
+    RETAINED_EARNINGS("الأرباح والخسائر المرحلة", AccountType.EQUITY),
+    NET_INCOME("صافي الربح والخسارة", AccountType.EQUITY),
+    SALES_REVENUE("إيرادات المبيعات", AccountType.REVENUE),
+    SERVICE_REVENUE("إيرادات الخدمات", AccountType.REVENUE),
+    OTHER_REVENUE("الإيرادات الأخرى", AccountType.REVENUE),
+    ADMIN_EXPENSE("المصروفات الإدارية", AccountType.EXPENSE),
+    OPERATING_EXPENSE("المصروفات التشغيلية", AccountType.EXPENSE),
+    PAYROLL_EXPENSE("الرواتب والأجور", AccountType.EXPENSE),
+    SELLING_EXPENSE("المصروفات البيعية", AccountType.EXPENSE),
+    COGS("تكلفة المبيعات", AccountType.COST_OF_SALES),
+    PRODUCTION_COST("تكلفة الإنتاج", AccountType.COST_OF_SALES)
+}
+
+enum class OpeningBalanceStatus(val labelAr: String) {
+    DRAFT("مسودة"),
+    APPROVED("معتمد ومربوط بقيد افتتاحي")
+}
+
+enum class LinkEntityType(val labelAr: String, val singularAr: String) {
+    CUSTOMER("العملاء", "عميل"),
+    SUPPLIER("الموردون", "مورد"),
+    CASHBOX("الصناديق", "صندوق"),
+    BANK("البنوك", "بنك"),
+    INVENTORY("المخزون", "مخزون"),
+    FIXED_ASSET("الأصول الثابتة", "أصل ثابت")
+}
+
+enum class LinkRole(val labelAr: String) {
+    PRIMARY_CONTROL("الحساب الأساسي / الرقابي"),
+    COST_OR_EXPENSE("حساب التكلفة / المصروف"),
+    ACCUMULATED_DEPRECIATION("حساب مجمع الإهلاك"),
+    REVENUE_OR_SALES("حساب الإيراد / المبيعات")
 }
 
 enum class NormalBalance(val labelAr: String) {
@@ -114,11 +164,14 @@ enum class AuditAction(val labelAr: String) {
     UPDATE("تعديل"),
     DELETE("حذف"),
     POST("ترحيل"),
+    APPROVE("اعتماد"),
     REVERSE("قيد عكسي"),
     CLOSE_PERIOD("إقفال فترة"),
     REOPEN_PERIOD("إعادة فتح فترة"),
     BACKUP("نسخ احتياطي"),
     RESTORE("استعادة نسخة"),
+    IMPORT("استيراد"),
+    EXPORT("تصدير"),
     USER_SWITCH("تبديل مستخدم"),
     PERMISSION_DENIED("رفض صلاحية")
 }

@@ -218,7 +218,7 @@ fun ReportsScreen(
                 )
                 FutureCapabilityCard(
                     title = "ملفات Excel (XLSX) التفاعلية",
-                    subtitle = "تصدير CSV بترميز UTF-8 BOM متاح حالياً، ومحرك XLSX جاهز للتفعيل",
+                    subtitle = "تم تفعيل تصدير واستيراد شجرة الحسابات بصيغة Excel XLSX، وتصدير ميزان المراجعة CSV",
                     icon = Icons.Default.TableChart
                 )
                 FutureCapabilityCard(

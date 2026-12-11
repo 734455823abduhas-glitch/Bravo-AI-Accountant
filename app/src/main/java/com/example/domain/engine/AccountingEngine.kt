@@ -740,12 +740,17 @@ class AccountingEngine(
                     NormalBalance.DEBIT -> line.debitBase.subtract(line.creditBase)
                     NormalBalance.CREDIT -> line.creditBase.subtract(line.debitBase)
                 }
+                val signedDelta = if (acc.normalBalance == acc.accountType.defaultNormalBalance) {
+                    delta
+                } else {
+                    delta.negate()
+                }
                 when (acc.accountType) {
-                    AccountType.ASSET -> assets = assets.add(delta)
-                    AccountType.LIABILITY -> liabilities = liabilities.add(delta)
-                    AccountType.EQUITY -> equity = equity.add(delta)
-                    AccountType.REVENUE -> revenue = revenue.add(delta)
-                    AccountType.EXPENSE -> expense = expense.add(delta)
+                    AccountType.ASSET -> assets = assets.add(signedDelta)
+                    AccountType.LIABILITY -> liabilities = liabilities.add(signedDelta)
+                    AccountType.EQUITY -> equity = equity.add(signedDelta)
+                    AccountType.REVENUE -> revenue = revenue.add(signedDelta)
+                    AccountType.EXPENSE, AccountType.COST_OF_SALES -> expense = expense.add(signedDelta)
                 }
             }
         }

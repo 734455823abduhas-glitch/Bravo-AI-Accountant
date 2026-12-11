@@ -148,6 +148,34 @@ fun BravoAppShell(
         }
     }
 
+    val coaExcelExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val res = viewModel.exportCoaExcel()
+                res.onSuccess { bytes ->
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(bytes)
+                    }
+                }
+            }
+        }
+    }
+
+    val coaExcelImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                if (bytes != null && bytes.isNotEmpty()) {
+                    viewModel.importCoaExcel(bytes)
+                }
+            }
+        }
+    }
+
     LaunchedEffect(state.snackbarMessage) {
         val msg = state.snackbarMessage
         if (msg != null) {
@@ -297,13 +325,36 @@ fun BravoAppShell(
                                         )
                                         AppDestination.ACCOUNTS -> ChartOfAccountsScreen(
                                             state = state,
+                                            onSuggestNextCode = viewModel::suggestNextAccountCode,
                                             onCreateAccount = viewModel::createAccount,
+                                            onUpdateAccount = viewModel::updateAccount,
                                             onToggleActive = viewModel::toggleAccountActive,
                                             onDeleteAccount = viewModel::deleteAccount,
                                             onOpenStatement = { acc ->
                                                 viewModel.loadAccountStatement(acc)
                                                 currentDestination = AppDestination.REPORTS
-                                            }
+                                            },
+                                            onExportCoaExcel = {
+                                                val fileName = "Bravo_ChartOfAccounts_${DateUtils.formatDate(System.currentTimeMillis())}.xlsx"
+                                                coaExcelExportLauncher.launch(fileName)
+                                            },
+                                            onImportCoaExcel = {
+                                                coaExcelImportLauncher.launch(
+                                                    arrayOf(
+                                                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                                        "text/csv",
+                                                        "text/comma-separated-values",
+                                                        "*/*"
+                                                    )
+                                                )
+                                            },
+                                            onLookupHistoricalRate = viewModel::lookupHistoricalRate,
+                                            onSaveOpeningDraft = viewModel::saveOpeningBalanceDraft,
+                                            onApproveOpeningBalance = viewModel::approveOpeningBalance,
+                                            onDeleteOpeningDraft = viewModel::deleteOpeningBalanceDraft,
+                                            onUpsertMapping = viewModel::upsertAccountMapping,
+                                            onToggleMappingActive = viewModel::toggleAccountMappingActive,
+                                            onDeleteMapping = viewModel::deleteAccountMapping
                                         )
                                         AppDestination.JOURNALS -> JournalsScreen(
                                             state = state,
