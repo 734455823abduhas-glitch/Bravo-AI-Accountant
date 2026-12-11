@@ -37,6 +37,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -45,6 +46,10 @@ import com.example.data.local.enums.AccountClassification
 import com.example.data.local.enums.AccountType
 import com.example.data.local.enums.NormalBalance
 import com.example.ui.theme.CrimsonAccent
+import com.example.ui.theme.DarkCrimson
+import com.example.ui.theme.DarkCrimsonContainer
+import com.example.ui.theme.DarkInteractiveBlue
+import com.example.ui.theme.DarkSecondaryText
 import com.example.ui.theme.NavyContainer
 import com.example.ui.theme.NavyPrimary
 import com.example.ui.theme.PureWhite
@@ -90,6 +95,8 @@ fun AccountFormDialog(
 ) {
     val isEdit = editingAccount != null
     val scope = rememberCoroutineScope()
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val interactiveColor = if (isDark) DarkInteractiveBlue else NavyPrimary
 
     val resolvedInitialParent = remember(editingAccount, initialParent, accounts) {
         if (editingAccount != null) {
@@ -227,7 +234,7 @@ fun AccountFormDialog(
                             Icon(
                                 Icons.Default.AutoFixHigh,
                                 contentDescription = "ترقيم آلي",
-                                tint = NavyPrimary
+                                tint = interactiveColor
                             )
                         }
                     },
@@ -347,8 +354,17 @@ fun AccountFormDialog(
                                     )
                                 },
                                 colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = if (nb == NormalBalance.DEBIT) NavyContainer else CrimsonAccent.copy(alpha = 0.14f),
-                                    selectedLabelColor = if (nb == NormalBalance.DEBIT) NavyPrimary else CrimsonAccent
+                                    selectedContainerColor = if (nb == NormalBalance.DEBIT) {
+                                        if (isDark) DarkInteractiveBlue.copy(alpha = 0.22f) else NavyContainer
+                                    } else {
+                                        if (isDark) DarkCrimsonContainer else CrimsonAccent.copy(alpha = 0.14f)
+                                    },
+                                    selectedLabelColor = if (nb == NormalBalance.DEBIT) {
+                                        if (isDark) DarkInteractiveBlue else NavyPrimary
+                                    } else {
+                                        if (isDark) DarkCrimson else CrimsonAccent
+                                    },
+                                    labelColor = if (isDark) DarkSecondaryText else NavyPrimary
                                 ),
                                 modifier = Modifier.testTag("normal_balance_${nb.name.lowercase()}")
                             )
@@ -468,7 +484,10 @@ fun AccountFormDialog(
                         )
                     }
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary, contentColor = PureWhite),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isDark) DarkInteractiveBlue else NavyPrimary,
+                    contentColor = if (isDark) NavyPrimary else PureWhite
+                ),
                 modifier = Modifier
                     .padding(end = 4.dp)
                     .testTag("save_account_btn")

@@ -52,6 +52,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -70,10 +71,19 @@ import com.example.ui.theme.BalancedGreen
 import com.example.ui.theme.BalancedGreenContainer
 import com.example.ui.theme.CrimsonAccent
 import com.example.ui.theme.CrimsonContainer
+import com.example.ui.theme.DarkBalancedContainer
+import com.example.ui.theme.DarkBalancedTeal
+import com.example.ui.theme.DarkCrimson
+import com.example.ui.theme.DarkCrimsonContainer
+import com.example.ui.theme.DarkGroupBadgeBg
+import com.example.ui.theme.DarkInteractiveBlue
+import com.example.ui.theme.DarkSecondaryText
+import com.example.ui.theme.DarkSurface
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.NavyContainer
 import com.example.ui.theme.NavyPrimary
 import com.example.ui.theme.PureWhite
+import com.example.ui.theme.SlateTextMuted
 import com.example.ui.theme.WarningAmber
 import com.example.ui.theme.WarningAmberContainer
 import com.example.ui.viewmodel.BravoUiState
@@ -97,14 +107,20 @@ fun OpeningBalancesTab(
 ) {
     val baseCurrency = state.activeCompany?.baseCurrencyCode ?: "SAR"
     val accountsById = remember(state.accounts) { state.accounts.associateBy { it.id } }
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val primaryTextColor = if (isDark) PureWhite else NavyPrimary
+    val secondaryTextColor = if (isDark) DarkSecondaryText else SlateTextMuted
+    val interactiveColor = if (isDark) DarkInteractiveBlue else NavyPrimary
+    val negativeColor = if (isDark) DarkCrimson else CrimsonAccent
+    val positiveColor = if (isDark) DarkBalancedTeal else BalancedGreen
 
     var showComposer by remember { mutableStateOf(false) }
     var editingBatch by remember { mutableStateOf<OpeningBalanceBatchWithLines?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 84.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         item {
             SectionHeader(
@@ -156,15 +172,15 @@ fun OpeningBalancesTab(
                 val isApproved = batch.status == OpeningBalanceStatus.APPROVED
                 val balanced = DecimalMath.isBalanced(batch.totalDebitBase, batch.totalCreditBase)
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    colors = CardDefaults.cardColors(containerColor = if (isDark) DarkSurface else MaterialTheme.colorScheme.surface),
                     border = BorderStroke(
                         1.dp,
-                        if (isApproved) BalancedGreen else if (balanced) NavyPrimary else CrimsonAccent
+                        if (isApproved) positiveColor else if (balanced) interactiveColor else negativeColor
                     ),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -175,31 +191,38 @@ fun OpeningBalancesTab(
                                     text = batch.batchNumber,
                                     fontFamily = MonoFontFamily,
                                     fontWeight = FontWeight.Bold,
-                                    color = NavyPrimary
+                                    color = interactiveColor
                                 )
                                 Text(
                                     text = batch.description,
                                     style = MaterialTheme.typography.titleSmall,
+                                    color = primaryTextColor,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
                                     text = "تاريخ الافتتاح: ${DateUtils.formatDate(batch.asOfDate)} • ${item.lines.size} سطر",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = secondaryTextColor
                                 )
                             }
                             StatusPill(
                                 label = batch.status.labelAr,
-                                containerColor = if (isApproved) BalancedGreenContainer else WarningAmberContainer,
-                                contentColor = if (isApproved) BalancedGreen else WarningAmber
+                                containerColor = if (isApproved) {
+                                    if (isDark) DarkBalancedContainer else BalancedGreenContainer
+                                } else {
+                                    WarningAmberContainer
+                                },
+                                contentColor = if (isApproved) positiveColor else WarningAmber,
+                                compact = true
                             )
                         }
 
                         if (!batch.linkedEntryNumber.isNullOrBlank()) {
                             StatusPill(
                                 label = "مرتبط بالقيد الافتتاحي: ${batch.linkedEntryNumber}",
-                                containerColor = NavyContainer,
-                                contentColor = NavyPrimary
+                                containerColor = if (isDark) DarkGroupBadgeBg else NavyContainer,
+                                contentColor = interactiveColor,
+                                compact = true
                             )
                         }
 
@@ -210,20 +233,20 @@ fun OpeningBalancesTab(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column {
-                                Text("إجمالي المدين", style = MaterialTheme.typography.labelSmall)
-                                MonoAmountText(batch.totalDebitBase, baseCurrency, color = NavyPrimary)
+                                Text("إجمالي المدين", style = MaterialTheme.typography.labelSmall, color = secondaryTextColor)
+                                MonoAmountText(batch.totalDebitBase, baseCurrency, color = interactiveColor)
                             }
                             Column {
-                                Text("إجمالي الدائن", style = MaterialTheme.typography.labelSmall)
-                                MonoAmountText(batch.totalCreditBase, baseCurrency, color = CrimsonAccent)
+                                Text("إجمالي الدائن", style = MaterialTheme.typography.labelSmall, color = secondaryTextColor)
+                                MonoAmountText(batch.totalCreditBase, baseCurrency, color = negativeColor)
                             }
                             Column(horizontalAlignment = Alignment.End) {
                                 val diff = batch.totalDebitBase.subtract(batch.totalCreditBase).abs()
-                                Text("الفرق", style = MaterialTheme.typography.labelSmall)
+                                Text("الفرق", style = MaterialTheme.typography.labelSmall, color = secondaryTextColor)
                                 MonoAmountText(
                                     diff,
                                     baseCurrency,
-                                    color = if (DecimalMath.isZero(diff)) BalancedGreen else CrimsonAccent
+                                    color = if (DecimalMath.isZero(diff)) positiveColor else negativeColor
                                 )
                             }
                         }
@@ -238,19 +261,20 @@ fun OpeningBalancesTab(
                                 Text(
                                     text = acc?.let { "${it.code} - ${it.nameAr}" } ?: "#${line.accountId}",
                                     style = MaterialTheme.typography.bodySmall,
+                                    color = primaryTextColor,
                                     modifier = Modifier.weight(1f)
                                 )
                                 if (DecimalMath.isPositive(line.debitForeign)) {
                                     Text(
                                         "مدين ${DecimalMath.formatMoney(line.debitForeign, 2, line.currencyCode)}",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = NavyPrimary
+                                        color = interactiveColor
                                     )
                                 } else {
                                     Text(
                                         "دائن ${DecimalMath.formatMoney(line.creditForeign, 2, line.currencyCode)}",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = CrimsonAccent
+                                        color = negativeColor
                                     )
                                 }
                             }
@@ -268,13 +292,16 @@ fun OpeningBalancesTab(
                                     },
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.Edit, contentDescription = null, tint = interactiveColor, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("تعديل المسودة")
+                                    Text("تعديل المسودة", color = interactiveColor)
                                 }
                                 Button(
                                     onClick = { onApproveBatch(batch.id, true) {} },
-                                    colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary, contentColor = PureWhite),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (isDark) DarkInteractiveBlue else NavyPrimary,
+                                        contentColor = if (isDark) NavyPrimary else PureWhite
+                                    ),
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Icon(Icons.Default.Verified, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -282,7 +309,7 @@ fun OpeningBalancesTab(
                                     Text("اعتماد")
                                 }
                                 IconButton(onClick = { onDeleteDraft(batch.id) }) {
-                                    Icon(Icons.Default.Delete, contentDescription = "حذف المسودة", tint = CrimsonAccent)
+                                    Icon(Icons.Default.Delete, contentDescription = "حذف المسودة", tint = negativeColor)
                                 }
                             }
                         }
@@ -422,10 +449,14 @@ private fun OpeningBalanceComposerDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                // Balance Indicator Banner
+                val dialogIsDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
                 Card(
                     colors = CardDefaults.cardColors(
-                        containerColor = if (isBalanced) BalancedGreenContainer else CrimsonContainer
+                        containerColor = if (isBalanced) {
+                            if (dialogIsDark) DarkBalancedContainer else BalancedGreenContainer
+                        } else {
+                            if (dialogIsDark) DarkCrimsonContainer else CrimsonContainer
+                        }
                     ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -437,24 +468,24 @@ private fun OpeningBalanceComposerDialog(
                             Text(
                                 text = if (isBalanced) "الأرصدة متوازنة ✓" else "الأرصدة غير متوازنة (يُمنع الاعتماد)",
                                 fontWeight = FontWeight.Bold,
-                                color = if (isBalanced) BalancedGreen else CrimsonAccent,
+                                color = if (isBalanced) (if (dialogIsDark) DarkBalancedTeal else BalancedGreen) else (if (dialogIsDark) DarkCrimson else CrimsonAccent),
                                 style = MaterialTheme.typography.labelLarge
                             )
                             Icon(
                                 Icons.Default.CheckCircle,
                                 contentDescription = null,
-                                tint = if (isBalanced) BalancedGreen else CrimsonAccent,
+                                tint = if (isBalanced) (if (dialogIsDark) DarkBalancedTeal else BalancedGreen) else (if (dialogIsDark) DarkCrimson else CrimsonAccent),
                                 modifier = Modifier.size(18.dp)
                             )
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("المدين: ${DecimalMath.formatMoney(computedTotals.first, 2, baseCurrency)}", fontSize = 12.sp)
-                            Text("الدائن: ${DecimalMath.formatMoney(computedTotals.second, 2, baseCurrency)}", fontSize = 12.sp)
+                            Text("المدين: ${DecimalMath.formatMoney(computedTotals.first, 2, baseCurrency)}", fontSize = 12.sp, color = if (dialogIsDark) PureWhite else NavyPrimary)
+                            Text("الدائن: ${DecimalMath.formatMoney(computedTotals.second, 2, baseCurrency)}", fontSize = 12.sp, color = if (dialogIsDark) PureWhite else NavyPrimary)
                         }
                         if (!isBalanced) {
                             Text(
                                 text = "الفرق: ${DecimalMath.formatMoney(computedTotals.third.abs(), 2, baseCurrency)}",
-                                color = CrimsonAccent,
+                                color = if (dialogIsDark) DarkCrimson else CrimsonAccent,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.sp
                             )
@@ -639,12 +670,16 @@ private fun OpeningBalanceComposerDialog(
                 ) {
                     Text("حفظ كمسودة")
                 }
+                val approveBtnDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
                 Button(
                     onClick = {
                         val fyId = selectedFy?.id ?: return@Button
                         onSaveAndApprove(fyId, asOfDate, description, buildInputs(), postOpeningImmediately)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary, contentColor = PureWhite),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (approveBtnDark) DarkInteractiveBlue else NavyPrimary,
+                        contentColor = if (approveBtnDark) NavyPrimary else PureWhite
+                    ),
                     modifier = Modifier.testTag("approve_opening_btn")
                 ) {
                     Text("اعتماد")

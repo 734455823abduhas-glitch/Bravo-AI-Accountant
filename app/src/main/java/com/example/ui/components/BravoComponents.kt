@@ -70,19 +70,27 @@ fun StatusPill(
     label: String,
     containerColor: Color,
     contentColor: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    borderColor: Color? = null
 ) {
     Surface(
         color = containerColor,
         contentColor = contentColor,
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(if (compact) 5.dp else 6.dp),
+        border = borderColor?.let { BorderStroke(0.8.dp, it) },
         modifier = modifier
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
+            fontSize = if (compact) 10.sp else 11.sp,
             fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+            maxLines = 1,
+            modifier = Modifier.padding(
+                horizontal = if (compact) 6.dp else 8.dp,
+                vertical = if (compact) 2.dp else 4.dp
+            )
         )
     }
 }

@@ -48,11 +48,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.local.entity.AccountEntity
 import com.example.data.local.entity.AccountMappingEntity
 import com.example.data.local.enums.LinkEntityType
@@ -63,10 +71,22 @@ import com.example.ui.theme.BalancedGreen
 import com.example.ui.theme.BalancedGreenContainer
 import com.example.ui.theme.CrimsonAccent
 import com.example.ui.theme.CrimsonContainer
+import com.example.ui.theme.DarkBalancedContainer
+import com.example.ui.theme.DarkBalancedTeal
+import com.example.ui.theme.DarkBorder
+import com.example.ui.theme.DarkCrimson
+import com.example.ui.theme.DarkCrimsonContainer
+import com.example.ui.theme.DarkInteractiveBlue
+import com.example.ui.theme.DarkMutedText
+import com.example.ui.theme.DarkSecondaryText
+import com.example.ui.theme.DarkSurface
+import com.example.ui.theme.DarkSurfaceVariant
+import com.example.ui.theme.LedgerSurfaceVariant
 import com.example.ui.theme.MonoFontFamily
-import com.example.ui.theme.NavyContainer
 import com.example.ui.theme.NavyPrimary
 import com.example.ui.theme.PureWhite
+import com.example.ui.theme.SlateBorder
+import com.example.ui.theme.SlateTextMuted
 import com.example.ui.viewmodel.BravoUiState
 
 @Composable
@@ -91,6 +111,12 @@ fun AccountLinkingTab(
     var showDialog by remember { mutableStateOf(false) }
     var editingMapping by remember { mutableStateOf<AccountMappingEntity?>(null) }
 
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val primaryTextColor = if (isDark) PureWhite else NavyPrimary
+    val secondaryTextColor = if (isDark) DarkSecondaryText else SlateTextMuted
+    val interactiveColor = if (isDark) DarkInteractiveBlue else NavyPrimary
+    val negativeColor = if (isDark) DarkCrimson else CrimsonAccent
+
     val accountsById = remember(state.accounts) { state.accounts.associateBy { it.id } }
     val filteredMappings = remember(state.accountMappings, selectedFilter) {
         if (selectedFilter == null) state.accountMappings
@@ -99,8 +125,8 @@ fun AccountLinkingTab(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 84.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         item {
             SectionHeader(
@@ -124,19 +150,28 @@ fun AccountLinkingTab(
         }
 
         item {
+            val chipColors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = if (isDark) DarkInteractiveBlue.copy(alpha = 0.22f) else NavyPrimary,
+                selectedLabelColor = PureWhite,
+                containerColor = if (isDark) DarkSurface else Color.Transparent,
+                labelColor = secondaryTextColor
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 FilterChip(
                     selected = selectedFilter == null,
                     onClick = { selectedFilter = null },
-                    label = { Text("الكل (${state.accountMappings.size})") },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = NavyPrimary,
-                        selectedLabelColor = PureWhite
+                    label = { Text("الكل (${state.accountMappings.size})", fontSize = 12.sp) },
+                    colors = chipColors,
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = selectedFilter == null,
+                        borderColor = if (isDark) DarkBorder else SlateBorder,
+                        selectedBorderColor = if (isDark) DarkInteractiveBlue else NavyPrimary
                     )
                 )
                 LinkEntityType.entries.forEach { type ->
@@ -144,10 +179,13 @@ fun AccountLinkingTab(
                     FilterChip(
                         selected = selectedFilter == type,
                         onClick = { selectedFilter = type },
-                        label = { Text("${type.labelAr} ($count)") },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = NavyPrimary,
-                            selectedLabelColor = PureWhite
+                        label = { Text("${type.labelAr} ($count)", fontSize = 12.sp) },
+                        colors = chipColors,
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = selectedFilter == type,
+                            borderColor = if (isDark) DarkBorder else SlateBorder,
+                            selectedBorderColor = if (isDark) DarkInteractiveBlue else NavyPrimary
                         )
                     )
                 }
@@ -157,15 +195,15 @@ fun AccountLinkingTab(
         items(filteredMappings, key = { it.id }) { mapping ->
             val linkedAccount = accountsById[mapping.accountId]
             Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                colors = CardDefaults.cardColors(containerColor = if (isDark) DarkSurface else MaterialTheme.colorScheme.surface),
                 border = BorderStroke(
                     1.dp,
-                    if (mapping.isActive) MaterialTheme.colorScheme.outline else CrimsonAccent.copy(alpha = 0.5f)
+                    if (mapping.isActive) (if (isDark) DarkBorder else MaterialTheme.colorScheme.outline) else negativeColor.copy(alpha = 0.65f)
                 ),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -175,34 +213,48 @@ fun AccountLinkingTab(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Default.Link, contentDescription = null, tint = NavyPrimary)
-                            Spacer(Modifier.width(8.dp))
-                            Column {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = mapping.referenceCode,
-                                        fontFamily = MonoFontFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        color = NavyPrimary
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(mapping.referenceNameAr, fontWeight = FontWeight.Bold)
-                                }
+                            Icon(Icons.Default.Link, contentDescription = null, tint = interactiveColor, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = mapping.referenceCode,
+                                    fontFamily = MonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    color = interactiveColor
+                                )
+                                Text(
+                                    text = mapping.referenceNameAr,
+                                    fontWeight = FontWeight.Bold,
+                                    color = primaryTextColor,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                                 Text(
                                     text = "${mapping.entityType.labelAr} • ${mapping.linkRole.labelAr}",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = secondaryTextColor
                                 )
                             }
                         }
+                        Spacer(Modifier.width(6.dp))
                         StatusPill(
                             label = if (mapping.isActive) "نشط" else "موقوف",
-                            containerColor = if (mapping.isActive) BalancedGreenContainer else CrimsonContainer,
-                            contentColor = if (mapping.isActive) BalancedGreen else CrimsonAccent
+                            containerColor = if (mapping.isActive) {
+                                if (isDark) DarkBalancedContainer else BalancedGreenContainer
+                            } else {
+                                if (isDark) DarkCrimsonContainer else CrimsonContainer
+                            },
+                            contentColor = if (mapping.isActive) {
+                                if (isDark) DarkBalancedTeal else BalancedGreen
+                            } else {
+                                negativeColor
+                            },
+                            compact = true
                         )
                     }
 
-                    HorizontalDivider()
+                    HorizontalDivider(color = (if (isDark) DarkBorder else MaterialTheme.colorScheme.outline).copy(alpha = 0.55f))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -213,35 +265,57 @@ fun AccountLinkingTab(
                             Text(
                                 text = "الحساب المرتبط:",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = secondaryTextColor
                             )
                             Text(
                                 text = linkedAccount?.let { "${it.code} - ${it.nameAr}" } ?: "#${mapping.accountId}",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                color = NavyPrimary
+                                color = primaryTextColor,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                             if (!mapping.notes.isNullOrBlank()) {
                                 Text(
                                     text = mapping.notes,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = secondaryTextColor
                                 )
                             }
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = {
-                                editingMapping = mapping
-                                showDialog = true
-                            }) {
-                                Icon(Icons.Default.Edit, contentDescription = "تعديل الربط", tint = NavyPrimary)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    editingMapping = mapping
+                                    showDialog = true
+                                },
+                                modifier = Modifier.defaultMinSize(minWidth = 34.dp, minHeight = 34.dp).size(34.dp)
+                            ) {
+                                Icon(Icons.Default.Edit, contentDescription = "تعديل الربط", tint = interactiveColor, modifier = Modifier.size(18.dp))
                             }
                             Switch(
                                 checked = mapping.isActive,
-                                onCheckedChange = { onToggleActive(mapping.id, !mapping.isActive) }
+                                onCheckedChange = { onToggleActive(mapping.id, !mapping.isActive) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = PureWhite,
+                                    checkedTrackColor = if (isDark) DarkInteractiveBlue else BalancedGreen,
+                                    uncheckedThumbColor = if (isDark) DarkMutedText else SlateTextMuted,
+                                    uncheckedTrackColor = if (isDark) DarkSurfaceVariant else LedgerSurfaceVariant,
+                                    uncheckedBorderColor = if (isDark) DarkMutedText else SlateBorder
+                                ),
+                                modifier = Modifier
+                                    .scale(0.76f)
+                                    .width(42.dp)
+                                    .height(26.dp)
                             )
-                            IconButton(onClick = { onDeleteMapping(mapping.id) }) {
-                                Icon(Icons.Default.Delete, contentDescription = "حذف الربط", tint = CrimsonAccent)
+                            IconButton(
+                                onClick = { onDeleteMapping(mapping.id) },
+                                modifier = Modifier.defaultMinSize(minWidth = 34.dp, minHeight = 34.dp).size(34.dp)
+                            ) {
+                                Icon(Icons.Default.Delete, contentDescription = "حذف الربط", tint = negativeColor, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
