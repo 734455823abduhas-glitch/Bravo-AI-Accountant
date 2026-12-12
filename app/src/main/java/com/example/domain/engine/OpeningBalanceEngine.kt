@@ -10,6 +10,7 @@ import com.example.data.local.entity.OpeningBalanceLineEntity
 import com.example.data.local.enums.AuditAction
 import com.example.data.local.enums.DocumentType
 import com.example.data.local.enums.EntryType
+import com.example.data.local.enums.FiscalStatus
 import com.example.data.local.enums.OpeningBalanceStatus
 import com.example.data.local.enums.Permission
 import java.math.BigDecimal
@@ -17,8 +18,8 @@ import java.math.BigDecimal
 /**
  * Transactional engine for multi-currency Opening Balances:
  * - Saves incomplete drafts atomically without forcing premature balance
- * - Strictly blocks approval of unbalanced batches
- * - Atomically generates & links a real EntryType.OPENING / DocumentType.OPENING_BALANCE voucher
+ * - Strictly blocks approval of unbalanced batches or duplicate approvals per fiscal year
+ * - Atomically generates & links a real EntryType.OPENING / DocumentType.OPENING_BALANCE voucher in one transaction
  */
 class OpeningBalanceEngine(
     private val db: BravoAccountingDatabase,
@@ -43,7 +44,7 @@ class OpeningBalanceEngine(
             throw AccountingException.ValidationError("يجب إضافة سطر واحد على الأقل لحفظ مسودة الأرصدة الافتتاحية")
         }
 
-        return db.withTransaction {
+        return accountingEngine.runInWriteTransaction {
             val company = orgDao.getCompanyById(command.companyId)
                 ?: throw AccountingException.EntityNotFound("الشركة #${command.companyId}")
             val branch = orgDao.getBranchById(command.branchId)
@@ -56,6 +57,14 @@ class OpeningBalanceEngine(
             if (fy.companyId != company.id) {
                 throw AccountingException.ValidationError("السنة المالية لا تتبع الشركة النشطة")
             }
+            if (fy.status == FiscalStatus.CLOSED) {
+                throw AccountingException.FiscalYearClosed(fy.code)
+            }
+            if (command.asOfDate !in fy.startDate..fy.endDate) {
+                throw AccountingException.ValidationError("تاريخ الأرصدة الافتتاحية يجب أن يقع ضمن نطاق السنة المالية (${fy.code})")
+            }
+            accountingEngine.resolveOpenPeriodInTransaction(company.id, command.asOfDate)
+
             val baseCurrency = currencyDao.getCurrencyByCode(company.baseCurrencyCode)
                 ?: throw AccountingException.EntityNotFound("العملة الأساسية ${company.baseCurrencyCode}")
 
@@ -77,6 +86,9 @@ class OpeningBalanceEngine(
             val savedBatch: OpeningBalanceBatchEntity
 
             if (existing != null) {
+                if (existing.companyId != company.id) {
+                    throw AccountingException.ValidationError("دفعة الأرصدة الافتتاحية لا تتبع الشركة النشطة")
+                }
                 if (existing.status == OpeningBalanceStatus.APPROVED) {
                     throw AccountingException.OpeningBalanceAlreadyApproved(existing.batchNumber)
                 }
@@ -93,9 +105,13 @@ class OpeningBalanceEngine(
                 openingDao.deleteLinesForBatch(existing.id)
                 batchId = existing.id
             } else {
-                val count = openingDao.getBatchesForCompany(company.id).size + 1
+                var seq = openingDao.getBatchesForCompany(company.id).size + 1
                 val yearDigits = fy.code.filter { it.isDigit() }.ifBlank { "1" }
-                val batchNo = "OB-DRAFT-$yearDigits-${count.toString().padStart(4, '0')}"
+                var batchNo = "OB-DRAFT-$yearDigits-${seq.toString().padStart(4, '0')}"
+                while (openingDao.countByBatchNumber(company.id, batchNo) > 0) {
+                    seq++
+                    batchNo = "OB-DRAFT-$yearDigits-${seq.toString().padStart(4, '0')}"
+                }
                 val newBatch = OpeningBalanceBatchEntity(
                     companyId = company.id,
                     branchId = branch.id,
@@ -136,7 +152,8 @@ class OpeningBalanceEngine(
 
     /**
      * Approves an opening balance batch ONLY when debitBase == creditBase > 0,
-     * and generates the linked Opening Journal Entry (posted or prepared draft).
+     * prevents duplicate approval (same batch or another approved batch for the same fiscal year),
+     * and atomically generates & links a real EntryType.OPENING voucher in a single transaction.
      */
     suspend fun approveBatch(
         batchId: Long,
@@ -149,12 +166,34 @@ class OpeningBalanceEngine(
             entityType = "OpeningBalance",
             entityId = batchId.toString()
         )
+        if (postOpeningEntry) {
+            permissionGuard.requirePermission(
+                userId = userId,
+                permission = Permission.CREATE_JOURNAL,
+                entityType = "OpeningBalance",
+                entityId = batchId.toString()
+            )
+        }
 
-        return db.withTransaction {
+        return accountingEngine.runInWriteTransaction {
             val batch = openingDao.getBatchById(batchId)
                 ?: throw AccountingException.EntityNotFound("دفعة الأرصدة الافتتاحية #$batchId")
             if (batch.status == OpeningBalanceStatus.APPROVED) {
                 throw AccountingException.OpeningBalanceAlreadyApproved(batch.batchNumber)
+            }
+
+            val existingApprovedForYear = openingDao.getApprovedBatchForFiscalYear(batch.companyId, batch.fiscalYearId)
+            if (existingApprovedForYear != null && existingApprovedForYear.id != batch.id) {
+                throw AccountingException.OpeningBalanceAlreadyApproved(existingApprovedForYear.batchNumber)
+            }
+
+            val fy = fiscalDao.getFiscalYearById(batch.fiscalYearId)
+                ?: throw AccountingException.EntityNotFound("السنة المالية #${batch.fiscalYearId}")
+            if (fy.status == FiscalStatus.CLOSED) {
+                throw AccountingException.FiscalYearClosed(fy.code)
+            }
+            if (batch.asOfDate !in fy.startDate..fy.endDate) {
+                throw AccountingException.ValidationError("تاريخ الأرصدة الافتتاحية لا يقع ضمن نطاق السنة المالية (${fy.code})")
             }
 
             val lines = openingDao.getLinesForBatch(batchId)
@@ -165,12 +204,22 @@ class OpeningBalanceEngine(
             val company = orgDao.getCompanyById(batch.companyId)
                 ?: throw AccountingException.EntityNotFound("الشركة #${batch.companyId}")
 
-            // Re-validate active postable status on all accounts before approval
-            for (line in lines) {
+            // Re-validate active postable status, company ownership, currency, and amounts before approval
+            for ((idx, line) in lines.withIndex()) {
+                val lineNum = idx + 1
                 val acc = accountDao.getAccountById(line.accountId)
                     ?: throw AccountingException.EntityNotFound("الحساب #${line.accountId}")
+                if (acc.companyId != batch.companyId) {
+                    throw AccountingException.ValidationError("الحساب ${acc.code} لا يتبع الشركة المحددة")
+                }
                 if (!acc.isActive) throw AccountingException.InactiveAccount(acc.code)
                 if (!acc.isPostable) throw AccountingException.NonPostableAccount(acc.code, acc.nameAr)
+                if (acc.currencyCode != null && acc.currencyCode != line.currencyCode) {
+                    throw AccountingException.CurrencyMismatch(acc.code, acc.currencyCode, line.currencyCode)
+                }
+                if (!DecimalMath.isPositive(line.debitBase) && !DecimalMath.isPositive(line.creditBase)) {
+                    throw AccountingException.InvalidLineAmount(lineNum)
+                }
             }
 
             val totalDebit = DecimalMath.sum(lines.map { it.debitBase })
@@ -179,8 +228,8 @@ class OpeningBalanceEngine(
                 throw AccountingException.UnbalancedOpeningBalance(totalDebit, totalCredit)
             }
 
-            // Generate the real linked EntryType.OPENING voucher in AccountingEngine
-            val linkedJournal = accountingEngine.createJournalEntry(
+            // Generate the real linked EntryType.OPENING voucher atomically inside the SAME DB transaction
+            val linkedJournal = accountingEngine.createJournalEntryInTransaction(
                 CreateJournalCommand(
                     companyId = batch.companyId,
                     branchId = batch.branchId,
@@ -203,10 +252,25 @@ class OpeningBalanceEngine(
                     },
                     userId = userId,
                     postImmediately = postOpeningEntry
-                )
+                ),
+                actor
             )
 
             val now = System.currentTimeMillis()
+            val updatedRows = openingDao.markBatchApprovedIfDraft(
+                batchId = batch.id,
+                totalDebitBase = totalDebit,
+                totalCreditBase = totalCredit,
+                linkedJournalEntryId = linkedJournal.entry.id,
+                linkedEntryNumber = linkedJournal.entry.entryNumber,
+                approvedByUserId = actor.id,
+                approvedAt = now,
+                updatedAt = now
+            )
+            if (updatedRows != 1) {
+                throw AccountingException.OpeningBalanceAlreadyApproved(batch.batchNumber)
+            }
+
             val approvedBatch = batch.copy(
                 totalDebitBase = totalDebit,
                 totalCreditBase = totalCredit,
@@ -217,7 +281,6 @@ class OpeningBalanceEngine(
                 approvedAt = now,
                 updatedAt = now
             )
-            openingDao.updateBatch(approvedBatch)
 
             securityDao.insertAuditLog(
                 AuditLogEntity(
@@ -241,13 +304,16 @@ class OpeningBalanceEngine(
             entityType = "OpeningBalance",
             entityId = batchId.toString()
         )
-        db.withTransaction {
+        accountingEngine.runInWriteTransaction {
             val batch = openingDao.getBatchById(batchId)
                 ?: throw AccountingException.EntityNotFound("دفعة الأرصدة #$batchId")
             if (batch.status == OpeningBalanceStatus.APPROVED) {
                 throw AccountingException.OpeningBalanceAlreadyApproved(batch.batchNumber)
             }
-            openingDao.deleteBatchById(batchId)
+            val deleted = openingDao.deleteDraftBatchIfDraft(batchId)
+            if (deleted != 1) {
+                throw AccountingException.OpeningBalanceAlreadyApproved(batch.batchNumber)
+            }
             securityDao.insertAuditLog(
                 AuditLogEntity(
                     companyId = batch.companyId,
@@ -292,6 +358,11 @@ class OpeningBalanceEngine(
             if (!acc.isPostable) throw AccountingException.NonPostableAccount(acc.code, acc.nameAr)
 
             val lineCurrency = raw.currencyCode.ifBlank { acc.currencyCode ?: baseCurrencyCode }
+            val currencyEntity = currencyDao.getCurrencyByCode(lineCurrency)
+                ?: throw AccountingException.EntityNotFound("العملة $lineCurrency")
+            if (!currencyEntity.isActive) {
+                throw AccountingException.ValidationError("العملة ($lineCurrency) غير مفعلة")
+            }
             if (acc.currencyCode != null && acc.currencyCode != lineCurrency) {
                 throw AccountingException.CurrencyMismatch(acc.code, acc.currencyCode, lineCurrency)
             }
@@ -300,11 +371,18 @@ class OpeningBalanceEngine(
                 lineCurrency == baseCurrencyCode -> DecimalMath.ONE
                 raw.exchangeRate != null && DecimalMath.isPositive(raw.exchangeRate) ->
                     DecimalMath.scaleRate(raw.exchangeRate)
+                raw.exchangeRate != null && !DecimalMath.isPositive(raw.exchangeRate) ->
+                    throw AccountingException.ValidationError("سعر الصرف للسطر رقم $lineNum يجب أن يكون أكبر من صفر")
                 else -> accountingEngine.resolveHistoricalRate(companyId, lineCurrency, baseCurrencyCode, asOfDate)
             }
 
             val debitB = if (hasDebit) DecimalMath.convertToBase(debitF, rate, baseDecimals) else DecimalMath.ZERO
             val creditB = if (hasCredit) DecimalMath.convertToBase(creditF, rate, baseDecimals) else DecimalMath.ZERO
+            if ((hasDebit && !DecimalMath.isPositive(debitB)) ||
+                (hasCredit && !DecimalMath.isPositive(creditB))
+            ) {
+                throw AccountingException.InvalidLineAmount(lineNum)
+            }
 
             result.add(
                 OpeningBalanceLineEntity(

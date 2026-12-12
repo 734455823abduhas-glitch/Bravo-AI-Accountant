@@ -303,7 +303,15 @@ class BravoViewModel(application: Application) : AndroidViewModel(application) {
         aiUiFlow
     ) { session, data, meta, rep, ai ->
         val tree = repository.chartOfAccountsEngine.buildTreeNodes(data.accounts, data.postedLines)
-        val summary = repository.accountingEngine.computeDashboardSummary(data.accounts, data.journalEntries)
+        val carryForwardIds = data.documents.asSequence()
+            .filter { it.referenceNo?.startsWith(com.example.domain.engine.AccountingEngine.CARRY_FORWARD_REF_PREFIX) == true }
+            .mapNotNull { it.journalEntryId }
+            .toSet()
+        val summary = repository.accountingEngine.computeDashboardSummary(
+            accounts = data.accounts,
+            entries = data.journalEntries,
+            carryForwardEntryIds = carryForwardIds
+        )
         val effectiveUnlocked = meta.unlocked && session.activeUser != null
         BravoUiState(
             isLoading = !meta.ready,

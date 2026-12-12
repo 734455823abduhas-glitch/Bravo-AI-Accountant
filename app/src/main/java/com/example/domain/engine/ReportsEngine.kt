@@ -207,36 +207,49 @@ class ReportsEngine(
         val acc = accountDao.getAccountById(accountId)
             ?: throw AccountingException.EntityNotFound("الحساب #$accountId")
         val allEntries = postedEntries(journalDao.getEntriesWithLinesForCompany(companyId))
+        val carryForwardIds = journalDao.getCarryForwardEntryRefs(companyId).map { it.id }.toSet()
+        val (openingEntries, periodEntries) = AccountingEngine.partitionEntriesForRange(
+            postedEntries = allEntries,
+            carryForwardEntryIds = carryForwardIds,
+            fromDate = fromDate,
+            toDate = toDate
+        )
 
         var openingNet = DecimalMath.ZERO
-        val lines = ArrayList<AccountStatementLine>()
-        var totD = DecimalMath.ZERO
-        var totC = DecimalMath.ZERO
-
-        for (je in allEntries.sortedWith(compareBy({ it.entry.entryDate }, { it.entry.id }))) {
+        for (je in openingEntries) {
             for (l in je.lines) {
                 if (l.accountId != accountId) continue
                 val delta = when (acc.normalBalance) {
                     NormalBalance.DEBIT -> l.debitBase.subtract(l.creditBase)
                     NormalBalance.CREDIT -> l.creditBase.subtract(l.debitBase)
                 }
-                if (je.entry.entryDate < fromDate) {
-                    openingNet = openingNet.add(delta)
-                } else if (je.entry.entryDate <= toDate) {
-                    totD = totD.add(l.debitBase)
-                    totC = totC.add(l.creditBase)
-                    val prev = lines.lastOrNull()?.runningBalanceBase ?: openingNet
-                    lines.add(
-                        AccountStatementLine(
-                            date = je.entry.entryDate,
-                            entryNumber = je.entry.entryNumber,
-                            description = l.description.ifBlank { je.entry.description },
-                            debitBase = l.debitBase,
-                            creditBase = l.creditBase,
-                            runningBalanceBase = prev.add(delta)
-                        )
-                    )
+                openingNet = openingNet.add(delta)
+            }
+        }
+
+        val lines = ArrayList<AccountStatementLine>()
+        var totD = DecimalMath.ZERO
+        var totC = DecimalMath.ZERO
+        for (je in periodEntries.sortedWith(compareBy({ it.entry.entryDate }, { it.entry.id }))) {
+            for (l in je.lines) {
+                if (l.accountId != accountId) continue
+                val delta = when (acc.normalBalance) {
+                    NormalBalance.DEBIT -> l.debitBase.subtract(l.creditBase)
+                    NormalBalance.CREDIT -> l.creditBase.subtract(l.debitBase)
                 }
+                totD = totD.add(l.debitBase)
+                totC = totC.add(l.creditBase)
+                val prev = lines.lastOrNull()?.runningBalanceBase ?: openingNet
+                lines.add(
+                    AccountStatementLine(
+                        date = je.entry.entryDate,
+                        entryNumber = je.entry.entryNumber,
+                        description = l.description.ifBlank { je.entry.description },
+                        debitBase = l.debitBase,
+                        creditBase = l.creditBase,
+                        runningBalanceBase = prev.add(delta)
+                    )
+                )
             }
         }
         val closing = lines.lastOrNull()?.runningBalanceBase ?: openingNet
@@ -272,11 +285,15 @@ class ReportsEngine(
         val company = orgDao.getCompanyById(companyId)
             ?: throw AccountingException.EntityNotFound("الشركة #$companyId")
         val accounts = accountDao.getAccountsForCompany(companyId).filter { it.isPostable }
-        val accMap = accounts.associateBy { it.id }
+        val carryForwardIds = journalDao.getCarryForwardEntryRefs(companyId).map { it.id }.toSet()
 
-        // Exclude EntryType.CLOSING entries so operational P&L remains visible for closed fiscal years too!
+        // Exclude EntryType.CLOSING and CARRY_FORWARD entries so operational P&L remains accurate for all years
         val entries = postedEntries(journalDao.getEntriesWithLinesForCompany(companyId))
-            .filter { it.entry.entryType != EntryType.CLOSING && it.entry.entryDate in fromDate..toDate }
+            .filter {
+                it.entry.entryType != EntryType.CLOSING &&
+                    it.entry.id !in carryForwardIds &&
+                    it.entry.entryDate in fromDate..toDate
+            }
 
         val sums = HashMap<Long, Pair<BigDecimal, BigDecimal>>()
         for (je in entries) {
@@ -331,8 +348,12 @@ class ReportsEngine(
         val company = orgDao.getCompanyById(companyId)
             ?: throw AccountingException.EntityNotFound("الشركة #$companyId")
         val accounts = accountDao.getAccountsForCompany(companyId).filter { it.isPostable }
-        val entries = postedEntries(journalDao.getEntriesWithLinesForCompany(companyId))
-            .filter { it.entry.entryDate <= asOfDate }
+        val carryForwardIds = journalDao.getCarryForwardEntryRefs(companyId).map { it.id }.toSet()
+        val entries = AccountingEngine.filterSnapshotEntries(
+            postedEntries = postedEntries(journalDao.getEntriesWithLinesForCompany(companyId)),
+            carryForwardEntryIds = carryForwardIds,
+            asOfDate = asOfDate
+        )
 
         val sums = HashMap<Long, Pair<BigDecimal, BigDecimal>>()
         for (je in entries) {
@@ -400,40 +421,50 @@ class ReportsEngine(
         }.map { it.id }.toSet()
 
         val entries = postedEntries(journalDao.getEntriesWithLinesForCompany(companyId))
+        val carryForwardIds = journalDao.getCarryForwardEntryRefs(companyId).map { it.id }.toSet()
+        val (openingEntries, periodEntries) = AccountingEngine.partitionEntriesForRange(
+            postedEntries = entries,
+            carryForwardEntryIds = carryForwardIds,
+            fromDate = fromDate,
+            toDate = toDate
+        )
 
         var beginCash = DecimalMath.ZERO
+        for (je in openingEntries) {
+            val cashNetInEntry = DecimalMath.sum(
+                je.lines.filter { it.accountId in cashAccountIds }
+                    .map { it.debitBase.subtract(it.creditBase) }
+            )
+            beginCash = beginCash.add(cashNetInEntry)
+        }
+
         var opFlow = DecimalMath.ZERO
         var invFlow = DecimalMath.ZERO
         var finFlow = DecimalMath.ZERO
 
-        for (je in entries) {
+        for (je in periodEntries) {
             val cashNetInEntry = DecimalMath.sum(
                 je.lines.filter { it.accountId in cashAccountIds }
                     .map { it.debitBase.subtract(it.creditBase) }
             )
             if (DecimalMath.isZero(cashNetInEntry)) continue
-
-            if (je.entry.entryDate < fromDate) {
-                beginCash = beginCash.add(cashNetInEntry)
-            } else if (je.entry.entryDate <= toDate) {
-                val nonCashLines = je.lines.filter { it.accountId !in cashAccountIds }
-                if (nonCashLines.isEmpty()) {
-                    // Pure transfer between cash & bank -> net zero effect
-                    continue
-                }
-                val dominantCounterAcc = nonCashLines.maxByOrNull { it.debitBase.max(it.creditBase) }?.let { accMap[it.accountId] }
-                when (dominantCounterAcc?.classification) {
-                    AccountClassification.FIXED_ASSET, AccountClassification.CONTRA_ASSET ->
-                        invFlow = invFlow.add(cashNetInEntry)
-                    AccountClassification.SHORT_TERM_LOAN,
-                    AccountClassification.LONG_TERM_LIABILITY,
-                    AccountClassification.CAPITAL,
-                    AccountClassification.RESERVES,
-                    AccountClassification.RETAINED_EARNINGS ->
-                        finFlow = finFlow.add(cashNetInEntry)
-                    else ->
-                        opFlow = opFlow.add(cashNetInEntry)
-                }
+            val nonCashLines = je.lines.filter { it.accountId !in cashAccountIds }
+            if (nonCashLines.isEmpty()) {
+                // Pure transfer between cash & bank -> net zero effect
+                continue
+            }
+            val dominantCounterAcc = nonCashLines.maxByOrNull { it.debitBase.max(it.creditBase) }?.let { accMap[it.accountId] }
+            when (dominantCounterAcc?.classification) {
+                AccountClassification.FIXED_ASSET, AccountClassification.CONTRA_ASSET ->
+                    invFlow = invFlow.add(cashNetInEntry)
+                AccountClassification.SHORT_TERM_LOAN,
+                AccountClassification.LONG_TERM_LIABILITY,
+                AccountClassification.CAPITAL,
+                AccountClassification.RESERVES,
+                AccountClassification.RETAINED_EARNINGS ->
+                    finFlow = finFlow.add(cashNetInEntry)
+                else ->
+                    opFlow = opFlow.add(cashNetInEntry)
             }
         }
 
@@ -459,19 +490,29 @@ class ReportsEngine(
         val accounts = accountDao.getAccountsForCompany(companyId).filter { it.isPostable }
         val equityIds = accounts.filter { it.accountType == AccountType.EQUITY }.map { it.id }.toSet()
         val entries = postedEntries(journalDao.getEntriesWithLinesForCompany(companyId))
+        val carryForwardIds = journalDao.getCarryForwardEntryRefs(companyId).map { it.id }.toSet()
+        val (openingEntries, periodEntries) = AccountingEngine.partitionEntriesForRange(
+            postedEntries = entries,
+            carryForwardEntryIds = carryForwardIds,
+            fromDate = fromDate,
+            toDate = toDate
+        )
 
         var beginEq = DecimalMath.ZERO
-        var capChanges = DecimalMath.ZERO
-        for (je in entries) {
+        for (je in openingEntries) {
             if (je.entry.entryType == EntryType.CLOSING) continue
             for (l in je.lines) {
                 if (l.accountId !in equityIds) continue
-                val creditMinusDebit = l.creditBase.subtract(l.debitBase)
-                if (je.entry.entryDate < fromDate) {
-                    beginEq = beginEq.add(creditMinusDebit)
-                } else if (je.entry.entryDate <= toDate) {
-                    capChanges = capChanges.add(creditMinusDebit)
-                }
+                beginEq = beginEq.add(l.creditBase.subtract(l.debitBase))
+            }
+        }
+
+        var capChanges = DecimalMath.ZERO
+        for (je in periodEntries) {
+            if (je.entry.entryType == EntryType.CLOSING) continue
+            for (l in je.lines) {
+                if (l.accountId !in equityIds) continue
+                capChanges = capChanges.add(l.creditBase.subtract(l.debitBase))
             }
         }
         val pnl = generateIncomeStatement(companyId, fromDate, toDate)
@@ -576,8 +617,13 @@ class ReportsEngine(
         val invAccIds = accountDao.getAccountsForCompany(companyId)
             .filter { it.isPostable && it.classification == AccountClassification.INVENTORY }
             .map { it.id }.toSet()
-        val postedLines = journalDao.getPostedLinesInDateRange(companyId, 0L, Long.MAX_VALUE)
-            .filter { it.accountId in invAccIds }
+        val carryForwardIds = journalDao.getCarryForwardEntryRefs(companyId).map { it.id }.toSet()
+        val snapshotLines = AccountingEngine.filterSnapshotEntries(
+            postedEntries = postedEntries(journalDao.getEntriesWithLinesForCompany(companyId)),
+            carryForwardEntryIds = carryForwardIds,
+            asOfDate = Long.MAX_VALUE
+        ).flatMap { it.lines }
+        val postedLines = snapshotLines.filter { it.accountId in invAccIds }
         val glBal = DecimalMath.sum(postedLines.map { it.debitBase.subtract(it.creditBase) })
 
         return InventoryValuationReport(
@@ -591,7 +637,12 @@ class ReportsEngine(
     suspend fun generateTreasuryStatusReport(companyId: Long): List<TreasuryStatusRow> {
         val treasuries = partyTreasuryDao.getTreasuryForCompany(companyId)
         val vouchers = partyTreasuryDao.getVouchersForCompany(companyId)
-        val postedLines = journalDao.getPostedLinesInDateRange(companyId, 0L, Long.MAX_VALUE)
+        val carryForwardIds = journalDao.getCarryForwardEntryRefs(companyId).map { it.id }.toSet()
+        val postedLines = AccountingEngine.filterSnapshotEntries(
+            postedEntries = postedEntries(journalDao.getEntriesWithLinesForCompany(companyId)),
+            carryForwardEntryIds = carryForwardIds,
+            asOfDate = Long.MAX_VALUE
+        ).flatMap { it.lines }
 
         return treasuries.map { tr ->
             val bal = DecimalMath.sum(

@@ -36,11 +36,66 @@ interface OpeningBalanceDao {
     @Query("SELECT * FROM opening_balance_lines WHERE batchId = :batchId ORDER BY lineOrder ASC")
     suspend fun getLinesForBatch(batchId: Long): List<OpeningBalanceLineEntity>
 
+    @Query(
+        """
+        SELECT COUNT(*) FROM opening_balance_batches
+        WHERE linkedJournalEntryId = :entryId AND status = 'APPROVED'
+        """
+    )
+    suspend fun countApprovedBatchesForEntry(entryId: Long): Int
+
+    @Query(
+        """
+        SELECT * FROM opening_balance_batches
+        WHERE companyId = :companyId
+          AND fiscalYearId = :fiscalYearId
+          AND status = 'APPROVED'
+        LIMIT 1
+        """
+    )
+    suspend fun getApprovedBatchForFiscalYear(
+        companyId: Long,
+        fiscalYearId: Long
+    ): OpeningBalanceBatchEntity?
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM opening_balance_batches
+        WHERE companyId = :companyId AND batchNumber = :batchNumber
+        """
+    )
+    suspend fun countByBatchNumber(companyId: Long, batchNumber: String): Int
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertBatch(batch: OpeningBalanceBatchEntity): Long
 
     @Update
     suspend fun updateBatch(batch: OpeningBalanceBatchEntity)
+
+    @Query(
+        """
+        UPDATE opening_balance_batches
+        SET status = 'APPROVED',
+            totalDebitBase = :totalDebitBase,
+            totalCreditBase = :totalCreditBase,
+            linkedJournalEntryId = :linkedJournalEntryId,
+            linkedEntryNumber = :linkedEntryNumber,
+            approvedByUserId = :approvedByUserId,
+            approvedAt = :approvedAt,
+            updatedAt = :updatedAt
+        WHERE id = :batchId AND status = 'DRAFT'
+        """
+    )
+    suspend fun markBatchApprovedIfDraft(
+        batchId: Long,
+        totalDebitBase: java.math.BigDecimal,
+        totalCreditBase: java.math.BigDecimal,
+        linkedJournalEntryId: Long,
+        linkedEntryNumber: String,
+        approvedByUserId: Long,
+        approvedAt: Long,
+        updatedAt: Long
+    ): Int
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertLines(lines: List<OpeningBalanceLineEntity>)
@@ -50,4 +105,7 @@ interface OpeningBalanceDao {
 
     @Query("DELETE FROM opening_balance_batches WHERE id = :batchId")
     suspend fun deleteBatchById(batchId: Long)
+
+    @Query("DELETE FROM opening_balance_batches WHERE id = :batchId AND status = 'DRAFT'")
+    suspend fun deleteDraftBatchIfDraft(batchId: Long): Int
 }

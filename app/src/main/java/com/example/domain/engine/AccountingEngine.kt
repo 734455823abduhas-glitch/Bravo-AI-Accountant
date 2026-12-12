@@ -26,6 +26,8 @@ import com.example.data.local.enums.FiscalStatus
 import com.example.data.local.enums.NormalBalance
 import com.example.data.local.enums.OpeningBalanceStatus
 import com.example.data.local.enums.Permission
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.math.BigDecimal
 import java.util.Calendar
 import java.util.TimeZone
@@ -41,6 +43,70 @@ class AccountingEngine(
     private val journalDao = db.journalDao()
     private val securityDao = db.securityDao()
     private val openingDao = db.openingBalanceDao()
+    private val writeMutex = Mutex()
+
+    companion object {
+        const val CARRY_FORWARD_REF_PREFIX = "CARRY_FORWARD:"
+
+        internal fun filterSnapshotEntries(
+            postedEntries: List<JournalEntryWithLines>,
+            carryForwardEntryIds: Set<Long>,
+            asOfDate: Long
+        ): List<JournalEntryWithLines> {
+            val bounded = postedEntries.filter { it.entry.entryDate <= asOfDate }
+            if (carryForwardEntryIds.isEmpty()) return bounded
+            val latestCf = bounded
+                .filter { it.entry.id in carryForwardEntryIds }
+                .maxWithOrNull(compareBy<JournalEntryWithLines> { it.entry.entryDate }.thenBy { it.entry.id })
+                ?: return bounded
+            return bounded.filter { je ->
+                je.entry.id == latestCf.entry.id ||
+                    (je.entry.entryDate >= latestCf.entry.entryDate && je.entry.id !in carryForwardEntryIds)
+            }
+        }
+
+        internal fun partitionEntriesForRange(
+            postedEntries: List<JournalEntryWithLines>,
+            carryForwardEntryIds: Set<Long>,
+            fromDate: Long,
+            toDate: Long
+        ): Pair<List<JournalEntryWithLines>, List<JournalEntryWithLines>> {
+            val cfAtOrBeforeFrom = if (carryForwardEntryIds.isEmpty()) {
+                null
+            } else {
+                postedEntries
+                    .filter { it.entry.id in carryForwardEntryIds && it.entry.entryDate <= fromDate }
+                    .maxWithOrNull(compareBy<JournalEntryWithLines> { it.entry.entryDate }.thenBy { it.entry.id })
+            }
+
+            val openingEntries = if (cfAtOrBeforeFrom != null) {
+                postedEntries.filter { je ->
+                    je.entry.id == cfAtOrBeforeFrom.entry.id ||
+                        (je.entry.id !in carryForwardEntryIds &&
+                            je.entry.entryDate >= cfAtOrBeforeFrom.entry.entryDate &&
+                            je.entry.entryDate < fromDate)
+                }
+            } else {
+                postedEntries.filter { je ->
+                    je.entry.id !in carryForwardEntryIds && je.entry.entryDate < fromDate
+                }
+            }
+
+            val periodEntries = postedEntries.filter { je ->
+                je.entry.id !in carryForwardEntryIds &&
+                    je.entry.entryDate in fromDate..toDate
+            }
+
+            return openingEntries to periodEntries
+        }
+    }
+
+    internal suspend fun <T> runInWriteTransaction(block: suspend () -> T): T =
+        writeMutex.withLock {
+            db.withTransaction {
+                block()
+            }
+        }
 
     suspend fun resolveHistoricalRate(
         companyId: Long,
@@ -74,7 +140,7 @@ class AccountingEngine(
             )
         }
 
-        return db.withTransaction {
+        return runInWriteTransaction {
             createJournalEntryInTransaction(command, actor)
         }
     }
@@ -98,13 +164,21 @@ class AccountingEngine(
 
         val baseCurrency = currencyDao.getCurrencyByCode(company.baseCurrencyCode)
             ?: throw AccountingException.EntityNotFound("العملة الأساسية ${company.baseCurrencyCode}")
+        val headerCurrency = currencyDao.getCurrencyByCode(command.currencyCode)
+            ?: throw AccountingException.EntityNotFound("العملة ${command.currencyCode}")
+        if (!headerCurrency.isActive) {
+            throw AccountingException.ValidationError("العملة (${headerCurrency.code}) غير مفعلة")
+        }
 
         val (fiscalYear, period) = resolveOpenPeriod(company.id, command.entryDate)
 
-        val headerRate = if (command.exchangeRate != null && DecimalMath.isPositive(command.exchangeRate)) {
-            DecimalMath.scaleRate(command.exchangeRate)
-        } else {
-            resolveHistoricalRate(
+        val headerRate = when {
+            command.currencyCode == company.baseCurrencyCode -> DecimalMath.ONE
+            command.exchangeRate != null && DecimalMath.isPositive(command.exchangeRate) ->
+                DecimalMath.scaleRate(command.exchangeRate)
+            command.exchangeRate != null && !DecimalMath.isPositive(command.exchangeRate) ->
+                throw AccountingException.ValidationError("سعر الصرف يجب أن يكون أكبر من صفر")
+            else -> resolveHistoricalRate(
                 companyId = company.id,
                 fromCurrencyCode = command.currencyCode,
                 toCurrencyCode = company.baseCurrencyCode,
@@ -230,12 +304,26 @@ class AccountingEngine(
             entityId = entryId.toString()
         )
 
-        return db.withTransaction {
+        return runInWriteTransaction {
             val existing = journalDao.getEntryById(entryId)
                 ?: throw AccountingException.EntityNotFound("القيد #$entryId")
 
             if (existing.status != EntryStatus.DRAFT) {
                 throw AccountingException.EntryAlreadyPosted(existing.entryNumber)
+            }
+            if (existing.entryType == EntryType.CLOSING || existing.entryType == EntryType.REVERSAL) {
+                throw AccountingException.ValidationError("لا يمكن تعديل قيد الإقفال أو القيد العكسي")
+            }
+            if (openingDao.countApprovedBatchesForEntry(entryId) > 0) {
+                throw AccountingException.OpeningBalanceAlreadyApproved(existing.entryNumber)
+            }
+            val origYear = fiscalDao.getFiscalYearById(existing.fiscalYearId)
+            if (origYear?.status == FiscalStatus.CLOSED) {
+                throw AccountingException.FiscalYearClosed(origYear.code)
+            }
+            val origPeriod = fiscalDao.getPeriodById(existing.fiscalPeriodId)
+            if (origPeriod?.status == FiscalStatus.CLOSED) {
+                throw AccountingException.PeriodClosed(origPeriod.nameAr)
             }
 
             val company = orgDao.getCompanyById(existing.companyId)
@@ -311,16 +399,30 @@ class AccountingEngine(
             entityId = entryId.toString()
         )
 
-        db.withTransaction {
+        runInWriteTransaction {
             val existing = journalDao.getEntryById(entryId)
                 ?: throw AccountingException.EntityNotFound("القيد #$entryId")
 
             if (existing.status != EntryStatus.DRAFT) {
                 throw AccountingException.EntryAlreadyPosted(existing.entryNumber)
             }
+            if (openingDao.countApprovedBatchesForEntry(entryId) > 0) {
+                throw AccountingException.OpeningBalanceAlreadyApproved(existing.entryNumber)
+            }
+            val origYear = fiscalDao.getFiscalYearById(existing.fiscalYearId)
+            if (origYear?.status == FiscalStatus.CLOSED) {
+                throw AccountingException.FiscalYearClosed(origYear.code)
+            }
+            val origPeriod = fiscalDao.getPeriodById(existing.fiscalPeriodId)
+            if (origPeriod?.status == FiscalStatus.CLOSED) {
+                throw AccountingException.PeriodClosed(origPeriod.nameAr)
+            }
 
             val docId = existing.documentId
-            journalDao.deleteEntryById(entryId)
+            val deletedRows = journalDao.deleteEntryIfDraft(entryId)
+            if (deletedRows != 1) {
+                throw AccountingException.EntryAlreadyPosted(existing.entryNumber)
+            }
 
             if (docId != null) {
                 journalDao.getDocumentById(docId)?.let { doc ->
@@ -356,7 +458,7 @@ class AccountingEngine(
             entityId = entryId.toString()
         )
 
-        return db.withTransaction {
+        return runInWriteTransaction {
             val entry = journalDao.getEntryById(entryId)
                 ?: throw AccountingException.EntityNotFound("القيد #$entryId")
 
@@ -369,15 +471,43 @@ class AccountingEngine(
                 throw AccountingException.MinimumLinesRequired()
             }
 
-            resolveOpenPeriod(entry.companyId, entry.entryDate)
+            val (fiscalYear, period) = resolveOpenPeriod(entry.companyId, entry.entryDate)
 
-            for (line in lines) {
+            for ((idx, line) in lines.withIndex()) {
+                val lineNum = idx + 1
+                if (DecimalMath.isNegative(line.debitForeign) || DecimalMath.isNegative(line.creditForeign)) {
+                    throw AccountingException.InvalidLineAmount(lineNum)
+                }
+                val hasDebit = DecimalMath.isPositive(line.debitForeign)
+                val hasCredit = DecimalMath.isPositive(line.creditForeign)
+                if (hasDebit == hasCredit) {
+                    throw AccountingException.InvalidLineAmount(lineNum)
+                }
+                if ((hasDebit && (!DecimalMath.isPositive(line.debitBase) || !DecimalMath.isZero(line.creditBase))) ||
+                    (hasCredit && (!DecimalMath.isPositive(line.creditBase) || !DecimalMath.isZero(line.debitBase)))
+                ) {
+                    throw AccountingException.InvalidLineAmount(lineNum)
+                }
+
                 val acc = accountDao.getAccountById(line.accountId)
                     ?: throw AccountingException.EntityNotFound("الحساب #${line.accountId}")
+                if (acc.companyId != entry.companyId) {
+                    throw AccountingException.ValidationError("الحساب ${acc.code} لا يتبع الشركة المحددة")
+                }
                 if (!acc.isActive) throw AccountingException.InactiveAccount(acc.code)
                 if (!acc.isPostable) throw AccountingException.NonPostableAccount(acc.code, acc.nameAr)
+                if (acc.currencyCode != null && acc.currencyCode != line.currencyCode) {
+                    throw AccountingException.CurrencyMismatch(acc.code, acc.currencyCode, line.currencyCode)
+                }
                 if (acc.requireCostCenter && line.costCenterId == null) {
                     throw AccountingException.CostCenterRequired(acc.code)
+                }
+                if (line.costCenterId != null) {
+                    val cc = orgDao.getCostCenterById(line.costCenterId)
+                        ?: throw AccountingException.EntityNotFound("مركز التكلفة #${line.costCenterId}")
+                    if (cc.companyId != entry.companyId || !cc.isActive) {
+                        throw AccountingException.ValidationError("مركز التكلفة (${cc.code}) غير صالح أو موقوف")
+                    }
                 }
             }
 
@@ -394,18 +524,35 @@ class AccountingEngine(
                 if (doc.status != DocumentStatus.DRAFT) {
                     throw AccountingException.DocumentAlreadyPosted(doc.documentNumber)
                 }
-                journalDao.updateDocument(
-                    doc.copy(
-                        status = DocumentStatus.POSTED,
-                        journalEntryId = entry.id,
-                        postedByUserId = actor.id,
-                        postedAt = now,
-                        updatedAt = now
-                    )
+                val docUpdated = journalDao.markDocumentPostedIfDraft(
+                    docId = doc.id,
+                    entryId = entry.id,
+                    postedByUserId = actor.id,
+                    postedAt = now,
+                    updatedAt = now
                 )
+                if (docUpdated != 1) {
+                    throw AccountingException.DocumentAlreadyPosted(doc.documentNumber)
+                }
+            }
+
+            val entryUpdated = journalDao.markEntryPostedIfDraft(
+                entryId = entry.id,
+                fiscalYearId = fiscalYear.id,
+                fiscalPeriodId = period.id,
+                totalDebitBase = totalDebit,
+                totalCreditBase = totalCredit,
+                postedByUserId = actor.id,
+                postedAt = now,
+                updatedAt = now
+            )
+            if (entryUpdated != 1) {
+                throw AccountingException.DocumentAlreadyPosted(entry.entryNumber)
             }
 
             val postedEntry = entry.copy(
+                fiscalYearId = fiscalYear.id,
+                fiscalPeriodId = period.id,
                 totalDebitBase = totalDebit,
                 totalCreditBase = totalCredit,
                 status = EntryStatus.POSTED,
@@ -413,7 +560,6 @@ class AccountingEngine(
                 postedAt = now,
                 updatedAt = now
             )
-            journalDao.updateEntry(postedEntry)
 
             securityDao.insertAuditLog(
                 AuditLogEntity(
@@ -457,7 +603,7 @@ class AccountingEngine(
             throw AccountingException.ValidationError("يجب إدخال سبب واضح لإصدار القيد العكسي")
         }
 
-        return db.withTransaction {
+        return runInWriteTransaction {
             val original = journalDao.getEntryById(entryId)
                 ?: throw AccountingException.EntityNotFound("القيد #$entryId")
 
@@ -472,8 +618,29 @@ class AccountingEngine(
                 )
                 EntryStatus.POSTED -> Unit
             }
+            if (original.entryType == EntryType.REVERSAL) {
+                throw AccountingException.CannotReverseEntry(
+                    original.entryNumber,
+                    "لا يمكن عكس قيد عكسي مرة أخرى"
+                )
+            }
+            if (original.entryType == EntryType.CLOSING) {
+                throw AccountingException.CannotReverseEntry(
+                    original.entryNumber,
+                    "لا يمكن عكس قيد الإقفال السنوي"
+                )
+            }
+            if (reversalDate < original.entryDate) {
+                throw AccountingException.CannotReverseEntry(
+                    original.entryNumber,
+                    "لا يمكن أن يسبق تاريخ القيد العكسي تاريخ القيد الأصلي"
+                )
+            }
 
             val originalLines = journalDao.getLinesForEntry(entryId)
+            if (originalLines.size < 2) {
+                throw AccountingException.MinimumLinesRequired()
+            }
             val (fiscalYear, period) = resolveOpenPeriod(original.companyId, reversalDate)
 
             val revDocNumber = nextSequenceNumber(
@@ -544,20 +711,20 @@ class AccountingEngine(
             }
             journalDao.insertLines(reversedLines)
 
-            journalDao.updateEntry(
-                original.copy(
-                    status = EntryStatus.REVERSED,
-                    reversedByEntryId = revEntryId,
-                    updatedAt = now
-                )
+            val reversedUpdated = journalDao.markEntryReversedIfPosted(
+                entryId = original.id,
+                reversedByEntryId = revEntryId,
+                updatedAt = now
             )
+            if (reversedUpdated != 1) {
+                throw AccountingException.CannotReverseEntry(
+                    original.entryNumber,
+                    "تم عكس هذا القيد مسبقاً"
+                )
+            }
 
             original.documentId?.let { origDocId ->
-                journalDao.getDocumentById(origDocId)?.let { origDoc ->
-                    journalDao.updateDocument(
-                        origDoc.copy(status = DocumentStatus.REVERSED, updatedAt = now)
-                    )
-                }
+                journalDao.markDocumentReversedIfPosted(origDocId, now)
             }
 
             securityDao.insertAuditLog(
@@ -598,14 +765,22 @@ class AccountingEngine(
             throw AccountingException.ValidationError("سعر الصرف الجديد يجب أن يكون أكبر من صفر")
         }
 
-        return db.withTransaction {
+        return runInWriteTransaction {
             val company = orgDao.getCompanyById(companyId)
                 ?: throw AccountingException.EntityNotFound("الشركة #$companyId")
             if (foreignCurrencyCode == company.baseCurrencyCode) {
                 throw AccountingException.ValidationError("اختر عملة أجنبية مختلفة عن عملة الأساس (${company.baseCurrencyCode})")
             }
+            val foreignCurrency = currencyDao.getCurrencyByCode(foreignCurrencyCode)
+                ?: throw AccountingException.EntityNotFound("العملة $foreignCurrencyCode")
+            if (!foreignCurrency.isActive) {
+                throw AccountingException.ValidationError("العملة ($foreignCurrencyCode) غير مفعلة")
+            }
             val account = accountDao.getAccountById(accountId)
                 ?: throw AccountingException.EntityNotFound("الحساب #$accountId")
+            if (account.companyId != companyId) {
+                throw AccountingException.ValidationError("الحساب ${account.code} لا يتبع الشركة المحددة")
+            }
             if (!account.isPostable || !account.isActive) {
                 throw AccountingException.NonPostableAccount(account.code, account.nameAr)
             }
@@ -623,7 +798,7 @@ class AccountingEngine(
             }
 
             if (DecimalMath.isZero(foreignNet)) {
-                return@withTransaction FxRevaluationResult(
+                return@runInWriteTransaction FxRevaluationResult(
                     accountId = accountId,
                     previousBaseValuation = DecimalMath.scaleAmount(bookBaseNet, baseDecimals),
                     newBaseValuation = DecimalMath.scaleAmount(bookBaseNet, baseDecimals),
@@ -637,7 +812,7 @@ class AccountingEngine(
             val revaluedBase = DecimalMath.convertToBase(foreignNet, scaledRate, baseDecimals)
             val diff = revaluedBase.subtract(bookBaseNet)
             if (DecimalMath.isZero(diff)) {
-                return@withTransaction FxRevaluationResult(
+                return@runInWriteTransaction FxRevaluationResult(
                     accountId = accountId,
                     previousBaseValuation = bookBaseNet,
                     newBaseValuation = revaluedBase,
@@ -771,10 +946,10 @@ class AccountingEngine(
             entityId = periodId.toString()
         )
 
-        db.withTransaction {
+        runInWriteTransaction {
             val period = fiscalDao.getPeriodById(periodId)
                 ?: throw AccountingException.EntityNotFound("الفترة المالية #$periodId")
-            if (period.status == FiscalStatus.CLOSED) return@withTransaction
+            if (period.status == FiscalStatus.CLOSED) return@runInWriteTransaction
 
             val draftCount = journalDao.countEntriesInPeriodWithStatus(periodId, EntryStatus.DRAFT)
             if (draftCount > 0) {
@@ -812,7 +987,7 @@ class AccountingEngine(
             entityId = periodId.toString()
         )
 
-        db.withTransaction {
+        runInWriteTransaction {
             val period = fiscalDao.getPeriodById(periodId)
                 ?: throw AccountingException.EntityNotFound("الفترة المالية #$periodId")
             val fy = fiscalDao.getFiscalYearById(period.fiscalYearId)
@@ -863,7 +1038,7 @@ class AccountingEngine(
             entityId = fiscalYearId.toString()
         )
 
-        return db.withTransaction {
+        return runInWriteTransaction {
             val fy = fiscalDao.getFiscalYearById(fiscalYearId)
                 ?: throw AccountingException.EntityNotFound("السنة المالية #$fiscalYearId")
             if (fy.status == FiscalStatus.CLOSED) {
@@ -944,7 +1119,7 @@ class AccountingEngine(
             }
 
             var closingEntry: JournalEntryWithLines? = null
-            if (closingLineInputs.isNotEmpty() && !DecimalMath.isZero(netIncome)) {
+            if (closingLineInputs.isNotEmpty()) {
                 if (DecimalMath.isPositive(netIncome)) {
                     closingLineInputs.add(
                         JournalLineInput(
@@ -955,7 +1130,7 @@ class AccountingEngine(
                             description = "ترحيل صافي ربح السنة ${fy.code}"
                         )
                     )
-                } else {
+                } else if (DecimalMath.isNegative(netIncome)) {
                     closingLineInputs.add(
                         JournalLineInput(
                             accountId = retainedAcc.id,
@@ -1036,13 +1211,21 @@ class AccountingEngine(
                 }
                 newFy.copy(id = newFyId)
             }
+            if (nextYear.status == FiscalStatus.CLOSED) {
+                throw AccountingException.FiscalYearClosed(nextYear.code)
+            }
 
-            // Compute cumulative Balance Sheet ending balances through fy.endDate (including Closing Entry!)
-            val allLinesUpToClose = journalDao.getPostedLinesInDateRange(company.id, 0L, fy.endDate)
+            // Compute cumulative Balance Sheet ending balances through fy.endDate from latest carry-forward snapshot (preventing multi-year double counting!)
+            val carryForwardIds = journalDao.getCarryForwardEntryRefs(company.id).map { it.id }.toSet()
+            val postedEntries = journalDao.getEntriesWithLinesForCompany(company.id)
+                .filter { it.entry.status == EntryStatus.POSTED || it.entry.status == EntryStatus.REVERSED }
+            val effectiveSnapshotEntries = filterSnapshotEntries(postedEntries, carryForwardIds, fy.endDate)
             val bsNet = HashMap<Long, BigDecimal>()
-            for (l in allLinesUpToClose) {
-                val prev = bsNet[l.accountId] ?: DecimalMath.ZERO
-                bsNet[l.accountId] = prev.add(l.debitBase).subtract(l.creditBase)
+            for (je in effectiveSnapshotEntries) {
+                for (l in je.lines) {
+                    val prev = bsNet[l.accountId] ?: DecimalMath.ZERO
+                    bsNet[l.accountId] = prev.add(l.debitBase).subtract(l.creditBase)
+                }
             }
 
             val openingLineInputs = ArrayList<JournalLineInput>()
@@ -1092,6 +1275,7 @@ class AccountingEngine(
                         entryType = EntryType.OPENING,
                         documentType = DocumentType.OPENING_BALANCE,
                         currencyCode = company.baseCurrencyCode,
+                        referenceNo = "$CARRY_FORWARD_REF_PREFIX${fy.code}",
                         description = "القيد الافتتاحي المدور للسنة ${nextYear.code} من إقفال ${fy.code}",
                         lines = openingLineInputs,
                         userId = actor.id,
@@ -1155,25 +1339,37 @@ class AccountingEngine(
         val company = orgDao.getCompanyById(companyId)
             ?: throw AccountingException.EntityNotFound("الشركة #$companyId")
         val accounts = accountDao.getAccountsForCompany(companyId).filter { it.isPostable }
-        val beforeLines = journalDao.getPostedLinesBeforeDate(companyId, fromDate)
-        val periodLines = journalDao.getPostedLinesInDateRange(companyId, fromDate, toDate)
+        val carryForwardIds = journalDao.getCarryForwardEntryRefs(companyId).map { it.id }.toSet()
+        val postedEntries = journalDao.getEntriesWithLinesForCompany(companyId)
+            .filter { it.entry.status == EntryStatus.POSTED || it.entry.status == EntryStatus.REVERSED }
+
+        val (openingEntries, periodEntries) = partitionEntriesForRange(
+            postedEntries = postedEntries,
+            carryForwardEntryIds = carryForwardIds,
+            fromDate = fromDate,
+            toDate = toDate
+        )
 
         val openDebitMap = HashMap<Long, BigDecimal>()
         val openCreditMap = HashMap<Long, BigDecimal>()
-        for (line in beforeLines) {
-            openDebitMap[line.accountId] =
-                (openDebitMap[line.accountId] ?: DecimalMath.ZERO).add(line.debitBase)
-            openCreditMap[line.accountId] =
-                (openCreditMap[line.accountId] ?: DecimalMath.ZERO).add(line.creditBase)
+        for (je in openingEntries) {
+            for (line in je.lines) {
+                openDebitMap[line.accountId] =
+                    (openDebitMap[line.accountId] ?: DecimalMath.ZERO).add(line.debitBase)
+                openCreditMap[line.accountId] =
+                    (openCreditMap[line.accountId] ?: DecimalMath.ZERO).add(line.creditBase)
+            }
         }
 
         val periodDebitMap = HashMap<Long, BigDecimal>()
         val periodCreditMap = HashMap<Long, BigDecimal>()
-        for (line in periodLines) {
-            periodDebitMap[line.accountId] =
-                (periodDebitMap[line.accountId] ?: DecimalMath.ZERO).add(line.debitBase)
-            periodCreditMap[line.accountId] =
-                (periodCreditMap[line.accountId] ?: DecimalMath.ZERO).add(line.creditBase)
+        for (je in periodEntries) {
+            for (line in je.lines) {
+                periodDebitMap[line.accountId] =
+                    (periodDebitMap[line.accountId] ?: DecimalMath.ZERO).add(line.debitBase)
+                periodCreditMap[line.accountId] =
+                    (periodCreditMap[line.accountId] ?: DecimalMath.ZERO).add(line.creditBase)
+            }
         }
 
         val rows = accounts.mapNotNull { acc ->
@@ -1235,11 +1431,13 @@ class AccountingEngine(
 
     fun computeDashboardSummary(
         accounts: List<AccountEntityAlias>,
-        entries: List<JournalEntryWithLines>
+        entries: List<JournalEntryWithLines>,
+        carryForwardEntryIds: Set<Long> = emptySet()
     ): DashboardSummary {
-        val postedEntries = entries.filter {
+        val allPostedEntries = entries.filter {
             it.entry.status == EntryStatus.POSTED || it.entry.status == EntryStatus.REVERSED
         }
+        val effectivePosted = filterSnapshotEntries(allPostedEntries, carryForwardEntryIds, Long.MAX_VALUE)
         val draftCount = entries.count { it.entry.status == EntryStatus.DRAFT }
 
         val accountById = accounts.associateBy { it.id }
@@ -1251,7 +1449,7 @@ class AccountingEngine(
         var allDebits = DecimalMath.ZERO
         var allCredits = DecimalMath.ZERO
 
-        for (item in postedEntries) {
+        for (item in effectivePosted) {
             for (line in item.lines) {
                 allDebits = allDebits.add(line.debitBase)
                 allCredits = allCredits.add(line.creditBase)
@@ -1285,7 +1483,7 @@ class AccountingEngine(
             totalRevenue = revenue,
             totalExpense = expense,
             netIncome = netIncome,
-            postedEntriesCount = postedEntries.size,
+            postedEntriesCount = allPostedEntries.size,
             draftEntriesCount = draftCount,
             accountsCount = accounts.size,
             isBooksBalanced = booksBalanced
@@ -1360,6 +1558,11 @@ class AccountingEngine(
             }
 
             val lineCurrency = raw.currencyCode.ifBlank { headerCurrency }
+            val currencyEntity = currencyDao.getCurrencyByCode(lineCurrency)
+                ?: throw AccountingException.EntityNotFound("العملة $lineCurrency")
+            if (!currencyEntity.isActive) {
+                throw AccountingException.ValidationError("العملة ($lineCurrency) غير مفعلة")
+            }
             if (account.currencyCode != null && account.currencyCode != lineCurrency) {
                 throw AccountingException.CurrencyMismatch(account.code, account.currencyCode, lineCurrency)
             }
@@ -1368,6 +1571,8 @@ class AccountingEngine(
                 lineCurrency == baseCurrencyCode -> DecimalMath.ONE
                 raw.exchangeRate != null && DecimalMath.isPositive(raw.exchangeRate) ->
                     DecimalMath.scaleRate(raw.exchangeRate)
+                raw.exchangeRate != null && !DecimalMath.isPositive(raw.exchangeRate) ->
+                    throw AccountingException.ValidationError("سعر الصرف للسطر رقم $lineNum يجب أن يكون أكبر من صفر")
                 lineCurrency == headerCurrency -> headerRate
                 else -> resolveHistoricalRate(companyId, lineCurrency, baseCurrencyCode, entryDate)
             }
@@ -1381,6 +1586,11 @@ class AccountingEngine(
                 DecimalMath.convertToBase(creditF, lineRate, baseDecimals)
             } else {
                 DecimalMath.ZERO
+            }
+            if ((hasDebit && !DecimalMath.isPositive(debitB)) ||
+                (hasCredit && !DecimalMath.isPositive(creditB))
+            ) {
+                throw AccountingException.InvalidLineAmount(lineNum)
             }
 
             built.add(

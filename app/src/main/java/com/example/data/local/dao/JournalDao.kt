@@ -113,12 +113,62 @@ interface JournalDao {
         """
         SELECT jl.* FROM journal_lines jl
         INNER JOIN journal_entries je ON jl.journalEntryId = je.id
+        LEFT JOIN accounting_documents ad ON je.documentId = ad.id
         WHERE je.companyId = :companyId
           AND je.status IN ('POSTED', 'REVERSED')
+          AND (
+            NOT EXISTS (
+              SELECT 1 FROM journal_entries cf
+              INNER JOIN accounting_documents cf_doc ON cf.documentId = cf_doc.id
+              WHERE cf.companyId = :companyId
+                AND cf.status IN ('POSTED', 'REVERSED')
+                AND cf_doc.referenceNo LIKE 'CARRY_FORWARD:%'
+            )
+            OR je.entryDate > (
+              SELECT MAX(cf.entryDate) FROM journal_entries cf
+              INNER JOIN accounting_documents cf_doc ON cf.documentId = cf_doc.id
+              WHERE cf.companyId = :companyId
+                AND cf.status IN ('POSTED', 'REVERSED')
+                AND cf_doc.referenceNo LIKE 'CARRY_FORWARD:%'
+            )
+            OR (
+              je.entryDate = (
+                SELECT MAX(cf.entryDate) FROM journal_entries cf
+                INNER JOIN accounting_documents cf_doc ON cf.documentId = cf_doc.id
+                WHERE cf.companyId = :companyId
+                  AND cf.status IN ('POSTED', 'REVERSED')
+                  AND cf_doc.referenceNo LIKE 'CARRY_FORWARD:%'
+              )
+              AND (
+                ad.referenceNo IS NULL
+                OR ad.referenceNo NOT LIKE 'CARRY_FORWARD:%'
+                OR je.id = (
+                  SELECT MAX(cf2.id) FROM journal_entries cf2
+                  INNER JOIN accounting_documents cf_doc2 ON cf2.documentId = cf_doc2.id
+                  WHERE cf2.companyId = :companyId
+                    AND cf2.status IN ('POSTED', 'REVERSED')
+                    AND cf_doc2.referenceNo LIKE 'CARRY_FORWARD:%'
+                )
+              )
+            )
+          )
         ORDER BY je.entryDate ASC, je.id ASC, jl.lineOrder ASC
         """
     )
     fun observePostedLines(companyId: Long): Flow<List<JournalLineEntity>>
+
+    @Query(
+        """
+        SELECT je.id AS id, je.entryDate AS entryDate
+        FROM journal_entries je
+        INNER JOIN accounting_documents ad ON je.documentId = ad.id
+        WHERE je.companyId = :companyId
+          AND je.status IN ('POSTED', 'REVERSED')
+          AND ad.referenceNo LIKE 'CARRY_FORWARD:%'
+        ORDER BY je.entryDate ASC, je.id ASC
+        """
+    )
+    suspend fun getCarryForwardEntryRefs(companyId: Long): List<CarryForwardEntryRef>
 
     @Query(
         """
@@ -172,6 +222,78 @@ interface JournalDao {
     @Update
     suspend fun updateEntry(entry: JournalEntryEntity)
 
+    @Query(
+        """
+        UPDATE journal_entries
+        SET fiscalYearId = :fiscalYearId,
+            fiscalPeriodId = :fiscalPeriodId,
+            totalDebitBase = :totalDebitBase,
+            totalCreditBase = :totalCreditBase,
+            status = 'POSTED',
+            postedByUserId = :postedByUserId,
+            postedAt = :postedAt,
+            updatedAt = :updatedAt
+        WHERE id = :entryId AND status = 'DRAFT'
+        """
+    )
+    suspend fun markEntryPostedIfDraft(
+        entryId: Long,
+        fiscalYearId: Long,
+        fiscalPeriodId: Long,
+        totalDebitBase: java.math.BigDecimal,
+        totalCreditBase: java.math.BigDecimal,
+        postedByUserId: Long,
+        postedAt: Long,
+        updatedAt: Long
+    ): Int
+
+    @Query(
+        """
+        UPDATE accounting_documents
+        SET status = 'POSTED',
+            journalEntryId = :entryId,
+            postedByUserId = :postedByUserId,
+            postedAt = :postedAt,
+            updatedAt = :updatedAt
+        WHERE id = :docId AND status = 'DRAFT'
+        """
+    )
+    suspend fun markDocumentPostedIfDraft(
+        docId: Long,
+        entryId: Long,
+        postedByUserId: Long,
+        postedAt: Long,
+        updatedAt: Long
+    ): Int
+
+    @Query(
+        """
+        UPDATE journal_entries
+        SET status = 'REVERSED',
+            reversedByEntryId = :reversedByEntryId,
+            updatedAt = :updatedAt
+        WHERE id = :entryId AND status = 'POSTED'
+        """
+    )
+    suspend fun markEntryReversedIfPosted(
+        entryId: Long,
+        reversedByEntryId: Long,
+        updatedAt: Long
+    ): Int
+
+    @Query(
+        """
+        UPDATE accounting_documents
+        SET status = 'REVERSED',
+            updatedAt = :updatedAt
+        WHERE id = :docId AND status = 'POSTED'
+        """
+    )
+    suspend fun markDocumentReversedIfPosted(
+        docId: Long,
+        updatedAt: Long
+    ): Int
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertLines(lines: List<JournalLineEntity>)
 
@@ -180,4 +302,12 @@ interface JournalDao {
 
     @Query("DELETE FROM journal_entries WHERE id = :entryId")
     suspend fun deleteEntryById(entryId: Long)
+
+    @Query("DELETE FROM journal_entries WHERE id = :entryId AND status = 'DRAFT'")
+    suspend fun deleteEntryIfDraft(entryId: Long): Int
 }
+
+data class CarryForwardEntryRef(
+    val id: Long,
+    val entryDate: Long
+)
