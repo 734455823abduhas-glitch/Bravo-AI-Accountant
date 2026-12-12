@@ -19,13 +19,19 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalance
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.PrecisionManufacturing
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
@@ -48,9 +54,11 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.core.date.DateUtils
 import com.example.data.local.enums.FiscalStatus
 import com.example.ui.components.MonoAmountText
 import com.example.ui.components.SectionHeader
@@ -71,11 +79,18 @@ import java.math.BigDecimal
 fun DashboardScreen(
     state: BravoUiState,
     onNavigateToNewJournal: () -> Unit,
-    onNavigateToOperations: () -> Unit = {},
-    onNavigateToSupply: () -> Unit = {},
-    onNavigateToAccounts: () -> Unit,
+    onNavigateToChartOfAccounts: () -> Unit,
+    onNavigateToJournals: () -> Unit,
+    onNavigateToVouchers: () -> Unit,
+    onNavigateToInvoices: () -> Unit,
+    onNavigateToParties: () -> Unit,
+    onNavigateToInventory: () -> Unit,
+    onNavigateToTreasury: () -> Unit,
+    onNavigateToManufacturing: () -> Unit,
+    onNavigateToFixedAssets: () -> Unit,
     onNavigateToReports: () -> Unit,
-    onNavigateToAdmin: () -> Unit
+    onNavigateToUsers: () -> Unit,
+    onNavigateToSettings: () -> Unit
 ) {
     val currency = state.activeCompany?.baseCurrencyCode ?: "SAR"
     val summary = state.dashboardSummary
@@ -182,7 +197,7 @@ fun DashboardScreen(
                             ) {
                                 Icon(Icons.Default.AddCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("قيد / سند جديد", fontWeight = FontWeight.Bold)
+                                Text("قيد يومي جديد", fontWeight = FontWeight.Bold)
                             }
                             OutlinedButton(
                                 onClick = onNavigateToReports,
@@ -295,50 +310,39 @@ fun DashboardScreen(
             }
         }
 
-        // Quick Module Access
+        // Complete 12-Module Direct Full-Screen Directory
         item {
-            SectionHeader(title = "الوصول السريع للوحدات الأساسية")
+            SectionHeader(
+                title = "الأنظمة والوحدات المستقلة (12 وحدة)",
+                subtitle = "اضغط على أي وحدة لفتحها في شاشة كاملة مستقلة"
+            )
         }
 
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    QuickTile(
-                        title = "المبيعات والخزينة",
-                        subtitle = "${state.invoices.size} فاتورة • ${state.vouchers.size} سند",
-                        icon = Icons.Default.ReceiptLong,
-                        onClick = onNavigateToOperations,
-                        modifier = Modifier.weight(1f)
-                    )
-                    QuickTile(
-                        title = "المخزون والتصنيع والأصول",
-                        subtitle = "${state.items.size} صنف • ${state.fixedAssets.size} أصل",
-                        icon = Icons.Default.AccountBalance,
-                        onClick = onNavigateToSupply,
-                        modifier = Modifier.weight(1f)
-                    )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    QuickTile("شجرة الحسابات", "${summary.accountsCount} حساب", Icons.Default.AccountTree, onNavigateToChartOfAccounts, Modifier.weight(1f).testTag("dash_mod_coa"))
+                    QuickTile("القيود اليومية", "${state.journalEntries.size} قيد", Icons.Default.ReceiptLong, onNavigateToJournals, Modifier.weight(1f).testTag("dash_mod_journals"))
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    QuickTile(
-                        title = "شجرة الحسابات",
-                        subtitle = "${summary.accountsCount} حساب هرمي",
-                        icon = Icons.Default.AccountTree,
-                        onClick = onNavigateToAccounts,
-                        modifier = Modifier.weight(1f)
-                    )
-                    QuickTile(
-                        title = "الفترات والنسخ والإدارة",
-                        subtitle = state.activeUser?.role?.labelAr ?: "مدير",
-                        icon = Icons.Default.Security,
-                        onClick = onNavigateToAdmin,
-                        modifier = Modifier.weight(1f)
-                    )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    QuickTile("سندات القبض والصرف", "${state.vouchers.size} سند", Icons.Default.Payments, onNavigateToVouchers, Modifier.weight(1f).testTag("dash_mod_vouchers"))
+                    QuickTile("فواتير البيع والشراء", "${state.invoices.size} فاتورة", Icons.Default.ReceiptLong, onNavigateToInvoices, Modifier.weight(1f).testTag("dash_mod_invoices"))
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    QuickTile("العملاء والموردين", "${state.parties.size} طرف", Icons.Default.Groups, onNavigateToParties, Modifier.weight(1f).testTag("dash_mod_parties"))
+                    QuickTile("المخزون والمستودعات", "${state.items.size} صنف", Icons.Default.Inventory2, onNavigateToInventory, Modifier.weight(1f).testTag("dash_mod_inventory"))
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    QuickTile("الخزينة والبنوك", "${state.treasuryAccounts.size} حساب", Icons.Default.AccountBalanceWallet, onNavigateToTreasury, Modifier.weight(1f).testTag("dash_mod_treasury"))
+                    QuickTile("التصنيع والإنتاج", "${state.productionOrders.size} أمر", Icons.Default.PrecisionManufacturing, onNavigateToManufacturing, Modifier.weight(1f).testTag("dash_mod_mfg"))
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    QuickTile("الأصول الثابتة", "${state.fixedAssets.size} أصل", Icons.Default.Business, onNavigateToFixedAssets, Modifier.weight(1f).testTag("dash_mod_assets"))
+                    QuickTile("التقارير المالية", "15 تقريراً + AI", Icons.Default.Assessment, onNavigateToReports, Modifier.weight(1f).testTag("dash_mod_reports"))
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    QuickTile("المستخدمين والصلاحيات", "${state.users.size} مستخدم", Icons.Default.Security, onNavigateToUsers, Modifier.weight(1f).testTag("dash_mod_users"))
+                    QuickTile("الإعدادات والنسخ", "${state.companies.size} شركة", Icons.Default.Settings, onNavigateToSettings, Modifier.weight(1f).testTag("dash_mod_settings"))
                 }
             }
         }
@@ -383,7 +387,7 @@ fun DashboardScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(log.summaryAr, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                             Text(
-                                "${log.username} • ${com.example.core.date.DateUtils.formatDateTime(log.createdAt)}",
+                                "${log.username} • ${DateUtils.formatDateTime(log.createdAt)}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -485,7 +489,7 @@ private fun QuickTile(
         modifier = modifier
     ) {
         Row(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
@@ -496,13 +500,25 @@ private fun QuickTile(
                     imageVector = icon,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(10.dp)
+                    modifier = Modifier.padding(9.dp).size(20.dp)
                 )
             }
             Spacer(Modifier.width(10.dp))
-            Column {
-                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

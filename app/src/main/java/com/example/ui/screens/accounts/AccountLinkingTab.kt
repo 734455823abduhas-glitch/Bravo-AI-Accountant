@@ -7,10 +7,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -19,10 +21,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Link
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -39,18 +41,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
@@ -65,6 +66,8 @@ import com.example.data.local.entity.AccountEntity
 import com.example.data.local.entity.AccountMappingEntity
 import com.example.data.local.enums.LinkEntityType
 import com.example.data.local.enums.LinkRole
+import com.example.ui.components.BravoFullScreenScaffold
+import com.example.ui.components.BravoSearchField
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.BalancedGreen
@@ -90,26 +93,49 @@ import com.example.ui.theme.SlateTextMuted
 import com.example.ui.viewmodel.BravoUiState
 
 @Composable
-fun AccountLinkingTab(
+fun AccountLinkingScreen(
     state: BravoUiState,
-    onUpsertMapping: (
-        mappingId: Long?,
-        entityType: LinkEntityType,
-        linkRole: LinkRole,
-        referenceCode: String,
-        referenceNameAr: String,
-        accountId: Long,
-        currencyCode: String?,
-        isDefault: Boolean,
-        notes: String?,
-        onSuccess: () -> Unit
-    ) -> Unit,
+    onBack: () -> Unit,
+    onOpenNewMapping: (LinkEntityType?) -> Unit,
+    onOpenEditMapping: (AccountMappingEntity) -> Unit,
     onToggleActive: (Long, Boolean) -> Unit,
     onDeleteMapping: (Long) -> Unit
 ) {
+    BravoFullScreenScaffold(
+        title = "الربط المحاسبي للوحدات",
+        subtitle = "ربط العملاء والموردين والصناديق والمخزون والأصول بالأستاذ",
+        onBack = onBack,
+        actions = {
+            IconButton(
+                onClick = { onOpenNewMapping(null) },
+                modifier = Modifier.testTag("add_account_link_btn")
+            ) {
+                Icon(Icons.Default.Add, contentDescription = "ربط جديد")
+            }
+        }
+    ) { innerPadding ->
+        AccountLinkingListContent(
+            state = state,
+            onOpenNewMapping = onOpenNewMapping,
+            onOpenEditMapping = onOpenEditMapping,
+            onToggleActive = onToggleActive,
+            onDeleteMapping = onDeleteMapping,
+            modifier = Modifier.padding(innerPadding)
+        )
+    }
+}
+
+@Composable
+fun AccountLinkingListContent(
+    state: BravoUiState,
+    onOpenNewMapping: (LinkEntityType?) -> Unit,
+    onOpenEditMapping: (AccountMappingEntity) -> Unit,
+    onToggleActive: (Long, Boolean) -> Unit,
+    onDeleteMapping: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
     var selectedFilter by remember { mutableStateOf<LinkEntityType?>(null) }
-    var showDialog by remember { mutableStateOf(false) }
-    var editingMapping by remember { mutableStateOf<AccountMappingEntity?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
 
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val primaryTextColor = if (isDark) PureWhite else NavyPrimary
@@ -118,34 +144,47 @@ fun AccountLinkingTab(
     val negativeColor = if (isDark) DarkCrimson else CrimsonAccent
 
     val accountsById = remember(state.accounts) { state.accounts.associateBy { it.id } }
-    val filteredMappings = remember(state.accountMappings, selectedFilter) {
-        if (selectedFilter == null) state.accountMappings
+    val filteredMappings = remember(state.accountMappings, selectedFilter, searchQuery) {
+        val byType = if (selectedFilter == null) state.accountMappings
         else state.accountMappings.filter { it.entityType == selectedFilter }
+        val q = searchQuery.trim()
+        if (q.isEmpty()) byType
+        else byType.filter { m ->
+            val acc = accountsById[m.accountId]
+            m.referenceCode.contains(q, ignoreCase = true) ||
+                m.referenceNameAr.contains(q, ignoreCase = true) ||
+                (acc?.code?.contains(q, ignoreCase = true) == true) ||
+                (acc?.nameAr?.contains(q, ignoreCase = true) == true)
+        }
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 96.dp),
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         item {
             SectionHeader(
-                title = "الربط المحاسبي للوحدات الفرعية",
-                subtitle = "ربط العملاء والموردين والصناديق والبنوك والمخزون والأصول بالحسابات",
+                title = "قيود الربط الافتراضي (${state.accountMappings.size})",
+                subtitle = "تحديد الحسابات المقابلة للعمليات التلقائية",
                 trailing = {
                     Button(
-                        onClick = {
-                            editingMapping = null
-                            showDialog = true
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = CrimsonAccent, contentColor = PureWhite),
-                        modifier = Modifier.testTag("add_account_link_btn")
+                        onClick = { onOpenNewMapping(selectedFilter) },
+                        colors = ButtonDefaults.buttonColors(containerColor = CrimsonAccent, contentColor = PureWhite)
                     ) {
                         Icon(Icons.Default.Add, contentDescription = null)
                         Spacer(Modifier.width(4.dp))
                         Text("ربط جديد")
                     }
                 }
+            )
+        }
+
+        item {
+            BravoSearchField(
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                placeholder = "بحث برمز الكيان أو اسم الحساب المرتبط..."
             )
         }
 
@@ -209,47 +248,20 @@ fun AccountLinkingTab(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
-                        ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                             Icon(Icons.Default.Link, contentDescription = null, tint = interactiveColor, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = mapping.referenceCode,
-                                    fontFamily = MonoFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp,
-                                    color = interactiveColor
-                                )
-                                Text(
-                                    text = mapping.referenceNameAr,
-                                    fontWeight = FontWeight.Bold,
-                                    color = primaryTextColor,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${mapping.entityType.labelAr} • ${mapping.linkRole.labelAr}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = secondaryTextColor
-                                )
+                                Text(mapping.referenceCode, fontFamily = MonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = interactiveColor)
+                                Text(mapping.referenceNameAr, fontWeight = FontWeight.Bold, color = primaryTextColor, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text("${mapping.entityType.labelAr} • ${mapping.linkRole.labelAr}", style = MaterialTheme.typography.bodySmall, color = secondaryTextColor)
                             }
                         }
                         Spacer(Modifier.width(6.dp))
                         StatusPill(
                             label = if (mapping.isActive) "نشط" else "موقوف",
-                            containerColor = if (mapping.isActive) {
-                                if (isDark) DarkBalancedContainer else BalancedGreenContainer
-                            } else {
-                                if (isDark) DarkCrimsonContainer else CrimsonContainer
-                            },
-                            contentColor = if (mapping.isActive) {
-                                if (isDark) DarkBalancedTeal else BalancedGreen
-                            } else {
-                                negativeColor
-                            },
+                            containerColor = if (mapping.isActive) (if (isDark) DarkBalancedContainer else BalancedGreenContainer) else (if (isDark) DarkCrimsonContainer else CrimsonContainer),
+                            contentColor = if (mapping.isActive) (if (isDark) DarkBalancedTeal else BalancedGreen) else negativeColor,
                             compact = true
                         )
                     }
@@ -262,11 +274,7 @@ fun AccountLinkingTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "الحساب المرتبط:",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = secondaryTextColor
-                            )
+                            Text("الحساب المرتبط:", style = MaterialTheme.typography.labelSmall, color = secondaryTextColor)
                             Text(
                                 text = linkedAccount?.let { "${it.code} - ${it.nameAr}" } ?: "#${mapping.accountId}",
                                 style = MaterialTheme.typography.bodyMedium,
@@ -276,22 +284,12 @@ fun AccountLinkingTab(
                                 overflow = TextOverflow.Ellipsis
                             )
                             if (!mapping.notes.isNullOrBlank()) {
-                                Text(
-                                    text = mapping.notes,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = secondaryTextColor
-                                )
+                                Text(mapping.notes, style = MaterialTheme.typography.bodySmall, color = secondaryTextColor)
                             }
                         }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             IconButton(
-                                onClick = {
-                                    editingMapping = mapping
-                                    showDialog = true
-                                },
+                                onClick = { onOpenEditMapping(mapping) },
                                 modifier = Modifier.defaultMinSize(minWidth = 34.dp, minHeight = 34.dp).size(34.dp)
                             ) {
                                 Icon(Icons.Default.Edit, contentDescription = "تعديل الربط", tint = interactiveColor, modifier = Modifier.size(18.dp))
@@ -306,10 +304,7 @@ fun AccountLinkingTab(
                                     uncheckedTrackColor = if (isDark) DarkSurfaceVariant else LedgerSurfaceVariant,
                                     uncheckedBorderColor = if (isDark) DarkMutedText else SlateBorder
                                 ),
-                                modifier = Modifier
-                                    .scale(0.76f)
-                                    .width(42.dp)
-                                    .height(26.dp)
+                                modifier = Modifier.scale(0.76f).width(42.dp).height(26.dp)
                             )
                             IconButton(
                                 onClick = { onDeleteMapping(mapping.id) },
@@ -323,29 +318,15 @@ fun AccountLinkingTab(
             }
         }
     }
-
-    if (showDialog) {
-        AccountMappingDialog(
-            accounts = state.accounts.filter { it.isPostable && it.isActive },
-            initialMapping = editingMapping,
-            defaultType = selectedFilter ?: LinkEntityType.CUSTOMER,
-            onDismiss = { showDialog = false },
-            onSave = { type, role, refCode, refName, accId, currency, isDefault, notes ->
-                onUpsertMapping(editingMapping?.id, type, role, refCode, refName, accId, currency, isDefault, notes) {
-                    showDialog = false
-                }
-            }
-        )
-    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AccountMappingDialog(
+fun AccountMappingFormScreen(
     accounts: List<AccountEntity>,
     initialMapping: AccountMappingEntity?,
     defaultType: LinkEntityType,
-    onDismiss: () -> Unit,
+    onBack: () -> Unit,
     onSave: (
         entityType: LinkEntityType,
         linkRole: LinkRole,
@@ -357,162 +338,137 @@ private fun AccountMappingDialog(
         notes: String?
     ) -> Unit
 ) {
-    var entityType by remember { mutableStateOf(initialMapping?.entityType ?: defaultType) }
+    val postables = remember(accounts) { accounts.filter { it.isPostable && it.isActive } }
+    var entityType by remember(initialMapping) { mutableStateOf(initialMapping?.entityType ?: defaultType) }
     var typeExpanded by remember { mutableStateOf(false) }
 
-    var linkRole by remember { mutableStateOf(initialMapping?.linkRole ?: LinkRole.PRIMARY_CONTROL) }
+    var linkRole by remember(initialMapping) { mutableStateOf(initialMapping?.linkRole ?: LinkRole.PRIMARY_CONTROL) }
     var roleExpanded by remember { mutableStateOf(false) }
 
-    var refCode by remember { mutableStateOf(initialMapping?.referenceCode.orEmpty()) }
-    var refNameAr by remember { mutableStateOf(initialMapping?.referenceNameAr.orEmpty()) }
+    var refCode by remember(initialMapping) { mutableStateOf(initialMapping?.referenceCode.orEmpty()) }
+    var refNameAr by remember(initialMapping) { mutableStateOf(initialMapping?.referenceNameAr.orEmpty()) }
 
-    var selectedAccount by remember {
-        mutableStateOf(
-            accounts.firstOrNull { it.id == initialMapping?.accountId } ?: accounts.firstOrNull()
-        )
+    var selectedAccount by remember(initialMapping, postables) {
+        mutableStateOf(postables.firstOrNull { it.id == initialMapping?.accountId } ?: postables.firstOrNull())
     }
     var accountExpanded by remember { mutableStateOf(false) }
-    var isDefault by remember { mutableStateOf(initialMapping?.isDefault ?: true) }
-    var notes by remember { mutableStateOf(initialMapping?.notes.orEmpty()) }
+    var isDefault by remember(initialMapping) { mutableStateOf(initialMapping?.isDefault ?: true) }
+    var notes by remember(initialMapping) { mutableStateOf(initialMapping?.notes.orEmpty()) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                if (initialMapping == null) "إضافة ربط محاسبي جديد" else "تعديل الربط المحاسبي",
-                fontWeight = FontWeight.Bold
-            )
+    fun submit() {
+        val acc = selectedAccount ?: return
+        onSave(entityType, linkRole, refCode, refNameAr, acc.id, acc.currencyCode, isDefault, notes)
+    }
+
+    BravoFullScreenScaffold(
+        title = if (initialMapping == null) "إضافة ربط محاسبي جديد" else "تعديل الربط المحاسبي",
+        subtitle = "ربط وحدة تشغيلية بحساب أستاذ عام",
+        onBack = onBack,
+        actions = {
+            IconButton(onClick = ::submit) { Icon(Icons.Default.Check, contentDescription = "حفظ") }
         },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                ExposedDropdownMenuBox(
-                    expanded = typeExpanded,
-                    onExpandedChange = { typeExpanded = !typeExpanded }
+        bottomBar = {
+            Surface(tonalElevation = 3.dp, shadowElevation = 6.dp, color = MaterialTheme.colorScheme.surface) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    OutlinedTextField(
-                        value = entityType.labelAr,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("نوع الكيان / الوحدة") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = typeExpanded) },
-                        modifier = Modifier
-                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                            .fillMaxWidth()
-                    )
-                    ExposedDropdownMenu(expanded = typeExpanded, onDismissRequest = { typeExpanded = false }) {
-                        LinkEntityType.entries.forEach { t ->
-                            DropdownMenuItem(
-                                text = { Text(t.labelAr) },
-                                onClick = {
-                                    entityType = t
-                                    typeExpanded = false
-                                }
-                            )
-                        }
-                    }
+                    OutlinedButton(onClick = onBack, modifier = Modifier.weight(1f)) { Text("إلغاء") }
+                    Button(
+                        onClick = ::submit,
+                        colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary, contentColor = PureWhite),
+                        modifier = Modifier.weight(1.5f)
+                    ) { Text("حفظ الربط", fontWeight = FontWeight.Bold) }
                 }
-
-                ExposedDropdownMenuBox(
-                    expanded = roleExpanded,
-                    onExpandedChange = { roleExpanded = !roleExpanded }
-                ) {
-                    OutlinedTextField(
-                        value = linkRole.labelAr,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("الدور المحاسبي") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = roleExpanded) },
-                        modifier = Modifier
-                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                            .fillMaxWidth()
-                    )
-                    ExposedDropdownMenu(expanded = roleExpanded, onDismissRequest = { roleExpanded = false }) {
-                        LinkRole.entries.forEach { r ->
-                            DropdownMenuItem(
-                                text = { Text(r.labelAr) },
-                                onClick = {
-                                    linkRole = r
-                                    roleExpanded = false
-                                }
-                            )
-                        }
-                    }
-                }
-
-                OutlinedTextField(
-                    value = refCode,
-                    onValueChange = { refCode = it },
-                    label = { Text("رمز الكيان (مثل: CUST-001 أو WH-02)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = refNameAr,
-                    onValueChange = { refNameAr = it },
-                    label = { Text("اسم الكيان / المجموعة") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                ExposedDropdownMenuBox(
-                    expanded = accountExpanded,
-                    onExpandedChange = { accountExpanded = !accountExpanded }
-                ) {
-                    OutlinedTextField(
-                        value = selectedAccount?.let { "${it.code} - ${it.nameAr}" } ?: "اختر حساب الحركة",
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("حساب الأستاذ المرتبط") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = accountExpanded) },
-                        modifier = Modifier
-                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                            .fillMaxWidth()
-                    )
-                    ExposedDropdownMenu(expanded = accountExpanded, onDismissRequest = { accountExpanded = false }) {
-                        accounts.forEach { acc ->
-                            DropdownMenuItem(
-                                text = { Text("${acc.code} - ${acc.nameAr}") },
-                                onClick = {
-                                    selectedAccount = acc
-                                    accountExpanded = false
-                                }
-                            )
-                        }
-                    }
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = isDefault, onCheckedChange = { isDefault = it })
-                    Text("ربط افتراضي لهذا النوع")
-                }
-
-                OutlinedTextField(
-                    value = notes,
-                    onValueChange = { notes = it },
-                    label = { Text("ملاحظات (اختياري)") },
-                    maxLines = 2,
-                    modifier = Modifier.fillMaxWidth()
-                )
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val acc = selectedAccount ?: return@Button
-                    onSave(entityType, linkRole, refCode, refNameAr, acc.id, acc.currencyCode, isDefault, notes)
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary, contentColor = PureWhite)
-            ) {
-                Text("حفظ الربط")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("إلغاء") }
         }
-    )
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            ExposedDropdownMenuBox(expanded = typeExpanded, onExpandedChange = { typeExpanded = !typeExpanded }) {
+                OutlinedTextField(
+                    value = entityType.labelAr,
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text("نوع الكيان / الوحدة") },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = typeExpanded) },
+                    modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth()
+                )
+                ExposedDropdownMenu(expanded = typeExpanded, onDismissRequest = { typeExpanded = false }) {
+                    LinkEntityType.entries.forEach { t ->
+                        DropdownMenuItem(text = { Text(t.labelAr) }, onClick = { entityType = t; typeExpanded = false })
+                    }
+                }
+            }
+
+            ExposedDropdownMenuBox(expanded = roleExpanded, onExpandedChange = { roleExpanded = !roleExpanded }) {
+                OutlinedTextField(
+                    value = linkRole.labelAr,
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text("الدور المحاسبي") },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = roleExpanded) },
+                    modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth()
+                )
+                ExposedDropdownMenu(expanded = roleExpanded, onDismissRequest = { roleExpanded = false }) {
+                    LinkRole.entries.forEach { r ->
+                        DropdownMenuItem(text = { Text(r.labelAr) }, onClick = { linkRole = r; roleExpanded = false })
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = refCode,
+                onValueChange = { refCode = it },
+                label = { Text("رمز الكيان (مثل: CUST-001 أو WH-02)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = refNameAr,
+                onValueChange = { refNameAr = it },
+                label = { Text("اسم الكيان / المجموعة") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            ExposedDropdownMenuBox(expanded = accountExpanded, onExpandedChange = { accountExpanded = !accountExpanded }) {
+                OutlinedTextField(
+                    value = selectedAccount?.let { "${it.code} - ${it.nameAr}" } ?: "اختر حساب الحركة",
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text("حساب الأستاذ المرتبط") },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = accountExpanded) },
+                    modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth()
+                )
+                ExposedDropdownMenu(expanded = accountExpanded, onDismissRequest = { accountExpanded = false }) {
+                    postables.forEach { acc ->
+                        DropdownMenuItem(
+                            text = { Text("${acc.code} - ${acc.nameAr}") },
+                            onClick = { selectedAccount = acc; accountExpanded = false }
+                        )
+                    }
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = isDefault, onCheckedChange = { isDefault = it })
+                Text("ربط افتراضي لهذا النوع")
+            }
+
+            OutlinedTextField(
+                value = notes,
+                onValueChange = { notes = it },
+                label = { Text("ملاحظات (اختياري)") },
+                maxLines = 3,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
 }
