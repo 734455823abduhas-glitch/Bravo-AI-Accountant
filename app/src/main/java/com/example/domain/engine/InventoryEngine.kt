@@ -1,6 +1,5 @@
 package com.example.domain.engine
 
-import androidx.room.withTransaction
 import com.example.core.decimal.DecimalMath
 import com.example.data.local.BravoAccountingDatabase
 import com.example.data.local.entity.AuditLogEntity
@@ -60,6 +59,8 @@ class InventoryEngine(
     private val inventoryDao = db.inventoryDao()
     private val accountDao = db.accountDao()
     private val orgDao = db.organizationDao()
+    private val currencyDao = db.currencyDao()
+    private val commercialDao = db.commercialDao()
     private val securityDao = db.securityDao()
 
     suspend fun updateCompanySettings(
@@ -77,16 +78,19 @@ class InventoryEngine(
             companyId = companyId,
             entityType = "CompanySetting"
         )
+        if (DecimalMath.isNegative(defaultVatPercent)) {
+            throw AccountingException.ValidationError("نسبة الضريبة الافتراضية لا يمكن أن تكون سالبة")
+        }
         val updated = CompanySettingEntity(
             companyId = companyId,
             allowNegativeStock = allowNegativeStock,
             enforceCreditLimit = enforceCreditLimit,
-            defaultVatPercent = DecimalMath.scaleAmount(defaultVatPercent.coerceAtLeast(BigDecimal.ZERO)),
+            defaultVatPercent = DecimalMath.scaleAmount(defaultVatPercent),
             aiCloudEndpointHint = aiCloudEndpointHint.trim(),
             aiCloudEnabled = aiCloudEnabled,
             updatedAt = System.currentTimeMillis()
         )
-        return db.withTransaction {
+        return accountingEngine.runInWriteTransaction {
             inventoryDao.upsertCompanySetting(updated)
             securityDao.insertAuditLog(
                 AuditLogEntity(
@@ -114,14 +118,27 @@ class InventoryEngine(
         if (cleanCode.isBlank() || cmd.nameAr.isBlank()) {
             throw AccountingException.ValidationError("رمز المستودع واسمه مطلوبان")
         }
-        val invAcc = accountDao.getAccountById(cmd.inventoryAccountId)
-            ?: throw AccountingException.EntityNotFound("حساب المخزون #${cmd.inventoryAccountId}")
-        val cogsAcc = accountDao.getAccountById(cmd.cogsAccountId)
-            ?: throw AccountingException.EntityNotFound("حساب التكلفة #${cmd.cogsAccountId}")
-        if (!invAcc.isPostable || !cogsAcc.isPostable) {
-            throw AccountingException.ValidationError("حسابات المستودع يجب أن تكون حسابات حركة قابلة للترحيل")
-        }
-        return db.withTransaction {
+        return accountingEngine.runInWriteTransaction {
+            val branch = orgDao.getBranchById(cmd.branchId)
+                ?: throw AccountingException.EntityNotFound("الفرع #${cmd.branchId}")
+            if (branch.companyId != cmd.companyId || !branch.isActive) {
+                throw AccountingException.ValidationError("الفرع المحدد لا يتبع الشركة أو موقوف")
+            }
+            if (inventoryDao.getWarehouseByCode(cmd.companyId, cleanCode) != null) {
+                throw AccountingException.ValidationError("رمز المستودع ($cleanCode) مسجل مسبقاً")
+            }
+            val invAcc = accountDao.getAccountById(cmd.inventoryAccountId)
+                ?: throw AccountingException.EntityNotFound("حساب المخزون #${cmd.inventoryAccountId}")
+            val cogsAcc = accountDao.getAccountById(cmd.cogsAccountId)
+                ?: throw AccountingException.EntityNotFound("حساب التكلفة #${cmd.cogsAccountId}")
+            if (invAcc.companyId != cmd.companyId || cogsAcc.companyId != cmd.companyId) {
+                throw AccountingException.ValidationError("حسابات المستودع يجب أن تتبع نفس الشركة")
+            }
+            if (!invAcc.isActive) throw AccountingException.InactiveAccount(invAcc.code)
+            if (!cogsAcc.isActive) throw AccountingException.InactiveAccount(cogsAcc.code)
+            if (!invAcc.isPostable || !cogsAcc.isPostable) {
+                throw AccountingException.ValidationError("حسابات المستودع يجب أن تكون حسابات حركة قابلة للترحيل")
+            }
             val wh = WarehouseEntity(
                 companyId = cmd.companyId,
                 branchId = cmd.branchId,
@@ -161,7 +178,23 @@ class InventoryEngine(
         if (!DecimalMath.isPositive(cmd.altUnitFactor)) {
             throw AccountingException.ValidationError("معامل تحويل الوحدة البديلة يجب أن يكون أكبر من صفر")
         }
-        return db.withTransaction {
+        if (DecimalMath.isNegative(cmd.salePriceBase) ||
+            DecimalMath.isNegative(cmd.standardCostBase) ||
+            DecimalMath.isNegative(cmd.reorderLevel)
+        ) {
+            throw AccountingException.ValidationError("أسعار وحدود إعادة الطلب للصنف لا يمكن أن تكون سالبة")
+        }
+        return accountingEngine.runInWriteTransaction {
+            if (inventoryDao.getItemBySku(cmd.companyId, cleanSku) != null) {
+                throw AccountingException.ValidationError("رمز الصنف ($cleanSku) مسجل مسبقاً")
+            }
+            if (cmd.defaultTaxId != null) {
+                val tax = commercialDao.getTaxById(cmd.defaultTaxId)
+                    ?: throw AccountingException.EntityNotFound("الضريبة #${cmd.defaultTaxId}")
+                if (tax.companyId != cmd.companyId || !tax.isActive) {
+                    throw AccountingException.ValidationError("الضريبة المحددة لا تتبع الشركة أو موقوفة")
+                }
+            }
             val entity = InventoryItemEntity(
                 companyId = cmd.companyId,
                 sku = cleanSku,
@@ -171,9 +204,9 @@ class InventoryEngine(
                 baseUnit = cmd.baseUnit.trim(),
                 altUnit = cmd.altUnit?.trim()?.takeIf { it.isNotEmpty() },
                 altUnitFactor = DecimalMath.scaleAmount(cmd.altUnitFactor),
-                salePriceBase = DecimalMath.scaleAmount(cmd.salePriceBase.coerceAtLeast(BigDecimal.ZERO)),
-                standardCostBase = DecimalMath.scaleAmount(cmd.standardCostBase.coerceAtLeast(BigDecimal.ZERO)),
-                reorderLevel = DecimalMath.scaleAmount(cmd.reorderLevel.coerceAtLeast(BigDecimal.ZERO)),
+                salePriceBase = DecimalMath.scaleAmount(cmd.salePriceBase),
+                standardCostBase = DecimalMath.scaleAmount(cmd.standardCostBase),
+                reorderLevel = DecimalMath.scaleAmount(cmd.reorderLevel),
                 defaultTaxId = cmd.defaultTaxId
             )
             val id = inventoryDao.insertItem(entity)
@@ -193,7 +226,7 @@ class InventoryEngine(
     }
 
     /**
-     * Weighted Average Costing atomic stock engine. Must run inside db.withTransaction.
+     * Weighted Average Costing atomic stock engine. Must run inside accountingEngine.runInWriteTransaction.
      */
     internal suspend fun applyStockMovementInTransaction(
         companyId: Long,
@@ -209,7 +242,9 @@ class InventoryEngine(
         referenceId: Long?,
         journalEntryId: Long?,
         notes: String,
-        actor: UserEntity
+        actor: UserEntity,
+        inboundTotalCostBaseOverride: BigDecimal? = null,
+        baseDecimalsOverride: Int? = null
     ): StockMovementResult {
         val qtyAbs = DecimalMath.scaleAmount(baseQtyAbs)
         if (!DecimalMath.isPositive(qtyAbs)) {
@@ -217,8 +252,27 @@ class InventoryEngine(
         }
         val item = inventoryDao.getItemById(itemId)
             ?: throw AccountingException.EntityNotFound("الصنف #$itemId")
+        if (item.companyId != companyId || !item.isActive) {
+            throw AccountingException.ValidationError("الصنف (${item.sku}) لا يتبع الشركة أو موقوف")
+        }
+        if (item.itemType == ItemType.SERVICE) {
+            throw AccountingException.ValidationError("الأصناف الخدمية (${item.nameAr}) لا تقبل حركات مخزنية")
+        }
         val warehouse = inventoryDao.getWarehouseById(warehouseId)
             ?: throw AccountingException.EntityNotFound("المستودع #$warehouseId")
+        if (warehouse.companyId != companyId || !warehouse.isActive) {
+            throw AccountingException.ValidationError("المستودع (${warehouse.code}) لا يتبع الشركة أو موقوف")
+        }
+        if (inboundUnitCostBase != null && DecimalMath.isNegative(inboundUnitCostBase)) {
+            throw AccountingException.ValidationError("تكلفة الوحدة الواردة لا يمكن أن تكون سالبة")
+        }
+        if (inboundTotalCostBaseOverride != null && DecimalMath.isNegative(inboundTotalCostBaseOverride)) {
+            throw AccountingException.ValidationError("إجمالي تكلفة الصنف الوارد لا يمكن أن يكون سالباً")
+        }
+
+        val baseDecimals = baseDecimalsOverride
+            ?: orgDao.getCompanyById(companyId)?.let { currencyDao.getCurrencyByCode(it.baseCurrencyCode)?.decimalPlaces }
+            ?: 2
         val settings = inventoryDao.getCompanySetting(companyId) ?: CompanySettingEntity(companyId = companyId)
 
         val currentStock = inventoryDao.getStock(warehouseId, itemId)
@@ -255,10 +309,20 @@ class InventoryEngine(
         val newTotalVal: BigDecimal
 
         if (isIn) {
-            effectiveUnitCost = DecimalMath.scaleAmount(
-                inboundUnitCostBase?.takeIf { !DecimalMath.isNegative(it) } ?: oldAvg
-            )
-            totalCost = DecimalMath.scaleAmount(qtyAbs.multiply(effectiveUnitCost))
+            if (inboundTotalCostBaseOverride != null) {
+                totalCost = inboundTotalCostBaseOverride
+                    .setScale(baseDecimals, DecimalMath.ROUNDING)
+                    .setScale(DecimalMath.INTERNAL_SCALE, DecimalMath.ROUNDING)
+                effectiveUnitCost = DecimalMath.scaleAmount(
+                    totalCost.divide(qtyAbs, DecimalMath.INTERNAL_SCALE, DecimalMath.ROUNDING)
+                )
+            } else {
+                effectiveUnitCost = DecimalMath.scaleAmount(inboundUnitCostBase ?: oldAvg)
+                totalCost = qtyAbs.multiply(effectiveUnitCost)
+                    .setScale(baseDecimals, DecimalMath.ROUNDING)
+                    .setScale(DecimalMath.INTERNAL_SCALE, DecimalMath.ROUNDING)
+            }
+
             if (DecimalMath.isPositive(newQty)) {
                 val combinedPositiveOldVal = if (DecimalMath.isPositive(oldQty)) oldVal else DecimalMath.ZERO
                 newTotalVal = DecimalMath.scaleAmount(combinedPositiveOldVal.add(totalCost))
@@ -268,13 +332,36 @@ class InventoryEngine(
                 newAvgCost = effectiveUnitCost
             }
         } else {
-            effectiveUnitCost = DecimalMath.scaleAmount(oldAvg)
-            totalCost = DecimalMath.scaleAmount(qtyAbs.multiply(effectiveUnitCost))
-            newAvgCost = effectiveUnitCost
-            newTotalVal = if (DecimalMath.isZero(newQty)) {
-                DecimalMath.ZERO
+            newAvgCost = DecimalMath.scaleAmount(oldAvg)
+            if (DecimalMath.isZero(newQty) && !DecimalMath.isNegative(oldVal)) {
+                // Consume exact remaining subledger book value on full issue to prevent GL cent drift
+                totalCost = oldVal
+                    .setScale(baseDecimals, DecimalMath.ROUNDING)
+                    .setScale(DecimalMath.INTERNAL_SCALE, DecimalMath.ROUNDING)
+                effectiveUnitCost = DecimalMath.scaleAmount(
+                    totalCost.divide(qtyAbs, DecimalMath.INTERNAL_SCALE, DecimalMath.ROUNDING)
+                )
+                newTotalVal = DecimalMath.ZERO
             } else {
-                DecimalMath.scaleAmount(newQty.multiply(newAvgCost))
+                effectiveUnitCost = DecimalMath.scaleAmount(oldAvg)
+                val rawOut = qtyAbs.multiply(effectiveUnitCost)
+                    .setScale(baseDecimals, DecimalMath.ROUNDING)
+                    .setScale(DecimalMath.INTERNAL_SCALE, DecimalMath.ROUNDING)
+                if (!DecimalMath.isNegative(oldQty) && !DecimalMath.isNegative(newQty) && !DecimalMath.isNegative(oldVal)) {
+                    totalCost = if (rawOut > oldVal) {
+                        oldVal.setScale(baseDecimals, DecimalMath.ROUNDING).setScale(DecimalMath.INTERNAL_SCALE, DecimalMath.ROUNDING)
+                    } else {
+                        rawOut
+                    }
+                    newTotalVal = DecimalMath.scaleAmount(oldVal.subtract(totalCost).coerceAtLeast(DecimalMath.ZERO))
+                } else {
+                    totalCost = rawOut
+                    newTotalVal = if (DecimalMath.isZero(newQty)) {
+                        DecimalMath.ZERO
+                    } else {
+                        DecimalMath.scaleAmount(newQty.multiply(newAvgCost))
+                    }
+                }
             }
         }
 
@@ -323,7 +410,8 @@ class InventoryEngine(
         quantityInBaseUnit: BigDecimal,
         transferDate: Long,
         notes: String,
-        userId: Long
+        userId: Long,
+        idempotencyKey: String? = null
     ): Pair<StockMovementResult, StockMovementResult> {
         val actor = permissionGuard.requirePermission(
             userId = userId,
@@ -334,14 +422,39 @@ class InventoryEngine(
         if (fromWarehouseId == toWarehouseId) {
             throw AccountingException.ValidationError("لا يمكن التحويل إلى نفس المستودع")
         }
-        return db.withTransaction {
+        if (!DecimalMath.isPositive(quantityInBaseUnit)) {
+            throw AccountingException.ValidationError("كمية التحويل المخزني يجب أن تكون أكبر من صفر")
+        }
+        return accountingEngine.runInWriteTransaction {
             val company = orgDao.getCompanyById(companyId)
                 ?: throw AccountingException.EntityNotFound("الشركة #$companyId")
+            val branch = orgDao.getBranchById(branchId)
+                ?: throw AccountingException.EntityNotFound("الفرع #$branchId")
+            if (branch.companyId != companyId || !branch.isActive) {
+                throw AccountingException.ValidationError("الفرع المحدد لا يتبع الشركة أو موقوف")
+            }
+            val (fy, _) = accountingEngine.resolveOpenPeriodInTransaction(companyId, transferDate)
             val fromWh = inventoryDao.getWarehouseById(fromWarehouseId)
                 ?: throw AccountingException.EntityNotFound("المستودع المحول منه")
             val toWh = inventoryDao.getWarehouseById(toWarehouseId)
                 ?: throw AccountingException.EntityNotFound("المستودع المحول إليه")
-            val refNo = "TR-${System.currentTimeMillis() % 100000}"
+            if (fromWh.companyId != companyId || !fromWh.isActive) {
+                throw AccountingException.ValidationError("المستودع المحول منه لا يتبع الشركة أو موقوف")
+            }
+            if (toWh.companyId != companyId || !toWh.isActive) {
+                throw AccountingException.ValidationError("المستودع المحول إليه لا يتبع الشركة أو موقوف")
+            }
+
+            val cleanKey = idempotencyKey?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanKey != null && inventoryDao.countMovementsByReference(companyId, "StockTransfer", cleanKey) > 0) {
+                throw AccountingException.DocumentAlreadyPosted(cleanKey)
+            }
+            val refNo = cleanKey ?: accountingEngine.allocateNextDocNumberInTransaction(
+                companyId = companyId,
+                docType = DocumentType.STOCK_ADJUSTMENT,
+                yearCode = fy.code
+            )
+            val baseDecimals = currencyDao.getCurrencyByCode(company.baseCurrencyCode)?.decimalPlaces ?: 2
 
             val outRes = applyStockMovementInTransaction(
                 companyId = companyId,
@@ -357,7 +470,8 @@ class InventoryEngine(
                 referenceId = null,
                 journalEntryId = null,
                 notes = "تحويل صادر إلى ${toWh.nameAr}: $notes",
-                actor = actor
+                actor = actor,
+                baseDecimalsOverride = baseDecimals
             )
 
             var entryId: Long? = null
@@ -382,6 +496,7 @@ class InventoryEngine(
                     actor
                 )
                 entryId = je.entry.id
+                inventoryDao.updateMovementJournalEntryId(outRes.movement.id, entryId)
             }
 
             val inRes = applyStockMovementInTransaction(
@@ -398,7 +513,9 @@ class InventoryEngine(
                 referenceId = null,
                 journalEntryId = entryId,
                 notes = "تحويل وارد من ${fromWh.nameAr}: $notes",
-                actor = actor
+                actor = actor,
+                inboundTotalCostBaseOverride = outRes.totalCostBase,
+                baseDecimalsOverride = baseDecimals
             )
 
             securityDao.insertAuditLog(
@@ -412,7 +529,12 @@ class InventoryEngine(
                     summaryAr = "تحويل مخزني كمية ${quantityInBaseUnit.toPlainString()} من ${fromWh.nameAr} إلى ${toWh.nameAr}"
                 )
             )
-            outRes to inRes
+            val finalOut = if (entryId != null) {
+                outRes.copy(movement = outRes.movement.copy(journalEntryId = entryId))
+            } else {
+                outRes
+            }
+            finalOut to inRes
         }
     }
 
@@ -425,7 +547,8 @@ class InventoryEngine(
         unitCostOverrideBase: BigDecimal?,
         adjustmentDate: Long,
         notes: String,
-        userId: Long
+        userId: Long,
+        varianceAccountId: Long? = null
     ): StockMovementResult {
         val actor = permissionGuard.requirePermission(
             userId = userId,
@@ -436,15 +559,30 @@ class InventoryEngine(
         if (DecimalMath.isNegative(countedQtyBase)) {
             throw AccountingException.ValidationError("الكمية الفعلية للجرد لا يمكن أن تكون سالبة")
         }
+        if (unitCostOverrideBase != null && DecimalMath.isNegative(unitCostOverrideBase)) {
+            throw AccountingException.ValidationError("تكلفة الوحدة البديلة لا يمكن أن تكون سالبة")
+        }
 
-        return db.withTransaction {
+        return accountingEngine.runInWriteTransaction {
             val company = orgDao.getCompanyById(companyId)
                 ?: throw AccountingException.EntityNotFound("الشركة #$companyId")
+            val branch = orgDao.getBranchById(branchId)
+                ?: throw AccountingException.EntityNotFound("الفرع #$branchId")
+            if (branch.companyId != companyId || !branch.isActive) {
+                throw AccountingException.ValidationError("الفرع المحدد لا يتبع الشركة أو موقوف")
+            }
             val warehouse = inventoryDao.getWarehouseById(warehouseId)
                 ?: throw AccountingException.EntityNotFound("المستودع #$warehouseId")
+            if (warehouse.companyId != companyId || !warehouse.isActive) {
+                throw AccountingException.ValidationError("المستودع (${warehouse.code}) لا يتبع الشركة أو موقوف")
+            }
             val item = inventoryDao.getItemById(itemId)
                 ?: throw AccountingException.EntityNotFound("الصنف #$itemId")
+            if (item.companyId != companyId || !item.isActive || item.itemType == ItemType.SERVICE) {
+                throw AccountingException.ValidationError("الصنف غير صالح أو خدمي أو موقوف")
+            }
             val (fy, _) = accountingEngine.resolveOpenPeriodInTransaction(companyId, adjustmentDate)
+            val baseDecimals = currencyDao.getCurrencyByCode(company.baseCurrencyCode)?.decimalPlaces ?: 2
 
             val currentStock = inventoryDao.getStock(warehouseId, itemId)
             val currentQty = currentStock?.quantityOnHand ?: DecimalMath.ZERO
@@ -453,9 +591,20 @@ class InventoryEngine(
                 throw AccountingException.ValidationError("الرصيد الدفتري يطابق الجرد الفعلي تماماً؛ لا يوجد فرق للتسوية")
             }
 
-            val varianceAcc = accountDao.getAccountByCode(companyId, "5204")
-                ?: accountDao.getAccountByCode(companyId, "5201")
-                ?: throw AccountingException.EntityNotFound("حساب فروق الجرد (5204)")
+            val varianceAcc = if (varianceAccountId != null) {
+                val acc = accountDao.getAccountById(varianceAccountId)
+                    ?: throw AccountingException.EntityNotFound("حساب فروق الجرد #$varianceAccountId")
+                if (acc.companyId != companyId) {
+                    throw AccountingException.ValidationError("حساب فروق الجرد لا يتبع الشركة")
+                }
+                if (!acc.isActive) throw AccountingException.InactiveAccount(acc.code)
+                if (!acc.isPostable) throw AccountingException.NonPostableAccount(acc.code, acc.nameAr)
+                acc
+            } else {
+                accountDao.getAccountByCode(companyId, "5204")
+                    ?: accountDao.getAccountByCode(companyId, "5201")
+                    ?: throw AccountingException.EntityNotFound("حساب فروق الجرد (5204)")
+            }
 
             val docNumber = accountingEngine.allocateNextDocNumberInTransaction(companyId, DocumentType.STOCK_ADJUSTMENT, fy.code)
             val isSurplus = DecimalMath.isPositive(diff)
@@ -475,9 +624,11 @@ class InventoryEngine(
                 referenceId = null,
                 journalEntryId = null,
                 notes = notes.ifBlank { "تسوية جرد مخزني للصنف ${item.nameAr}" },
-                actor = actor
+                actor = actor,
+                baseDecimalsOverride = baseDecimals
             )
 
+            var finalResult = movRes
             if (DecimalMath.isPositive(movRes.totalCostBase)) {
                 val lines = if (isSurplus) {
                     listOf(
@@ -490,7 +641,7 @@ class InventoryEngine(
                         JournalLineInput(warehouse.inventoryAccountId, null, company.baseCurrencyCode, DecimalMath.ONE, DecimalMath.ZERO, movRes.totalCostBase, "نقص مخزون جرد")
                     )
                 }
-                accountingEngine.createJournalEntryInTransaction(
+                val je = accountingEngine.createJournalEntryInTransaction(
                     CreateJournalCommand(
                         companyId = companyId,
                         branchId = branchId,
@@ -506,6 +657,8 @@ class InventoryEngine(
                     ),
                     actor
                 )
+                inventoryDao.updateMovementJournalEntryId(movRes.movement.id, je.entry.id)
+                finalResult = movRes.copy(movement = movRes.movement.copy(journalEntryId = je.entry.id))
             }
 
             securityDao.insertAuditLog(
@@ -519,7 +672,7 @@ class InventoryEngine(
                     summaryAr = "تسوية جرد ${item.nameAr} في ${warehouse.nameAr} بفارق ${diff.toPlainString()} (${movRes.totalCostBase})"
                 )
             )
-            movRes
+            finalResult
         }
     }
 }

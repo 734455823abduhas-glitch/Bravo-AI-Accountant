@@ -598,9 +598,9 @@ private fun AddInvoiceDialog(
                             state.warehouses.forEach { w -> DropdownMenuItem(text = { Text(w.nameAr) }, onClick = { warehouse = w; whExp = false }) }
                         }
                     }
-                    if (payMethod == PaymentMethod.CASH) {
+                    if (payMethod != PaymentMethod.CREDIT) {
                         ExposedDropdownMenuBox(expanded = trExp, onExpandedChange = { trExp = !trExp }, modifier = Modifier.weight(1f)) {
-                            OutlinedTextField(value = treasury?.nameAr ?: "اختر صندوق", onValueChange = {}, readOnly = true, label = { Text("الصندوق/البنك") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(trExp) }, modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth())
+                            OutlinedTextField(value = treasury?.nameAr ?: "اختر صندوق / بنك", onValueChange = {}, readOnly = true, label = { Text("الصندوق/البنك") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(trExp) }, modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth())
                             ExposedDropdownMenu(expanded = trExp, onDismissRequest = { trExp = false }) {
                                 state.treasuryAccounts.forEach { tr -> DropdownMenuItem(text = { Text(tr.nameAr) }, onClick = { treasury = tr; trExp = false }) }
                             }

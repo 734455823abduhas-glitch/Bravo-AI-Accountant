@@ -547,6 +547,8 @@ class ReportsEngine(
         fromDate: Long,
         toDate: Long
     ): SalesAndPurchasesSummary {
+        val baseDecimals = orgDao.getCompanyById(companyId)
+            ?.let { db.currencyDao().getCurrencyByCode(it.baseCurrencyCode)?.decimalPlaces } ?: 2
         val invoices = commercialDao.getInvoicesWithLinesForCompany(companyId)
             .map { it.invoice }
             .filter { it.status == DocumentStatus.POSTED && it.invoiceDate in fromDate..toDate }
@@ -562,7 +564,7 @@ class ReportsEngine(
         var pTax = DecimalMath.ZERO
 
         for (inv in invoices) {
-            val taxBase = DecimalMath.convertToBase(inv.taxForeign, inv.exchangeRate, 2)
+            val taxBase = DecimalMath.convertToBase(inv.taxForeign, inv.exchangeRate, baseDecimals)
             when (inv.invoiceType) {
                 InvoiceType.SALES -> {
                     sCount++
@@ -747,6 +749,9 @@ class ReportsEngine(
 
     suspend fun computeSupplierAging(companyId: Long, asOfDate: Long) =
         treasuryEngine.computeDebtAging(companyId, forReceivables = false, asOfDate = asOfDate)
+
+    suspend fun generatePartyStatement(companyId: Long, partyId: Long, fromDate: Long, toDate: Long) =
+        treasuryEngine.generatePartyStatement(companyId, partyId, fromDate, toDate)
 
     suspend fun getTrialBalance(companyId: Long, fromDate: Long, toDate: Long) =
         accountingEngine.computeTrialBalance(companyId, fromDate, toDate)

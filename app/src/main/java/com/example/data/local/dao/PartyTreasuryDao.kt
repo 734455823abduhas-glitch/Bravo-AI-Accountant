@@ -47,6 +47,9 @@ interface PartyTreasuryDao {
     @Query("SELECT * FROM treasury_accounts WHERE id = :id LIMIT 1")
     suspend fun getTreasuryById(id: Long): TreasuryAccountEntity?
 
+    @Query("SELECT * FROM treasury_accounts WHERE companyId = :companyId AND UPPER(code) = UPPER(:code) LIMIT 1")
+    suspend fun getTreasuryByCode(companyId: Long, code: String): TreasuryAccountEntity?
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertTreasuryAccount(account: TreasuryAccountEntity): Long
 
@@ -66,9 +69,32 @@ interface PartyTreasuryDao {
     @Query("SELECT * FROM financial_vouchers WHERE id = :id LIMIT 1")
     suspend fun getVoucherById(id: Long): FinancialVoucherEntity?
 
+    @Query("SELECT * FROM financial_vouchers WHERE companyId = :companyId AND syncUuid = :syncUuid LIMIT 1")
+    suspend fun getVoucherBySyncUuid(companyId: Long, syncUuid: String): FinancialVoucherEntity?
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertVoucher(voucher: FinancialVoucherEntity): Long
 
     @Update
     suspend fun updateVoucher(voucher: FinancialVoucherEntity)
+
+    @Query(
+        """
+        UPDATE financial_vouchers
+        SET status = 'POSTED',
+            voucherNumber = :voucherNumber,
+            journalEntryId = :journalEntryId,
+            updatedAt = :updatedAt
+        WHERE id = :voucherId AND status = 'DRAFT'
+        """
+    )
+    suspend fun markVoucherPostedIfDraft(
+        voucherId: Long,
+        voucherNumber: String,
+        journalEntryId: Long,
+        updatedAt: Long
+    ): Int
+
+    @Query("DELETE FROM financial_vouchers WHERE id = :voucherId AND status = 'DRAFT'")
+    suspend fun deleteVoucherIfDraft(voucherId: Long): Int
 }

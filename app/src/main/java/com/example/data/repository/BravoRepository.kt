@@ -87,6 +87,7 @@ import com.example.domain.engine.MonthlyPnlRow
 import com.example.domain.engine.OfflineAiFinancialEngine
 import com.example.domain.engine.OpeningBalanceEngine
 import com.example.domain.engine.PartyAgingRow
+import com.example.domain.engine.PartyStatementReport
 import com.example.domain.engine.PermissionGuard
 import com.example.domain.engine.PostedInvoiceResult
 import com.example.domain.engine.ReportExportManager
@@ -682,6 +683,16 @@ class BravoRepository(
 
     suspend fun createParty(cmd: CreatePartyCommand): PartyEntity = treasuryEngine.createParty(cmd)
     suspend fun createTreasuryAccount(cmd: CreateTreasuryCommand): TreasuryAccountEntity = treasuryEngine.createTreasuryAccount(cmd)
+    suspend fun computeTreasuryBalanceBase(companyId: Long, treasuryId: Long): BigDecimal =
+        treasuryEngine.computeTreasuryBalanceBase(companyId, treasuryId)
+    suspend fun computePartyBalanceBase(companyId: Long, partyId: Long): BigDecimal =
+        treasuryEngine.computePartyBalanceBase(companyId, partyId)
+    suspend fun saveDraftVoucher(cmd: CreateVoucherCommand): FinancialVoucherEntity =
+        treasuryEngine.saveDraftVoucher(cmd)
+    suspend fun postDraftVoucher(voucherId: Long, userId: Long, allowOverdraft: Boolean = false): Pair<FinancialVoucherEntity, JournalEntryWithLines> =
+        treasuryEngine.postDraftVoucher(voucherId, userId, allowOverdraft)
+    suspend fun deleteDraftVoucher(voucherId: Long, userId: Long) =
+        treasuryEngine.deleteDraftVoucher(voucherId, userId)
     suspend fun createAndPostVoucher(cmd: CreateVoucherCommand): Pair<FinancialVoucherEntity, JournalEntryWithLines> =
         treasuryEngine.createAndPostVoucher(cmd)
     suspend fun reconcileBankVoucher(voucherId: Long, reconciled: Boolean, userId: Long): FinancialVoucherEntity =
@@ -690,6 +701,12 @@ class BravoRepository(
     suspend fun createTax(companyId: Long, code: String, nameAr: String, ratePercent: BigDecimal, userId: Long): TaxEntity =
         invoicingEngine.createTax(companyId, code, nameAr, ratePercent, userId)
 
+    suspend fun saveDraftInvoice(cmd: CreateInvoiceCommand): InvoiceWithLines =
+        invoicingEngine.saveDraftInvoice(cmd)
+    suspend fun postDraftInvoice(invoiceId: Long, userId: Long, allowOverdraft: Boolean = false): PostedInvoiceResult =
+        invoicingEngine.postDraftInvoice(invoiceId, userId, allowOverdraft)
+    suspend fun deleteDraftInvoice(invoiceId: Long, userId: Long) =
+        invoicingEngine.deleteDraftInvoice(invoiceId, userId)
     suspend fun createAndPostInvoice(cmd: CreateInvoiceCommand): PostedInvoiceResult =
         invoicingEngine.createAndPostInvoice(cmd)
 
@@ -705,9 +722,10 @@ class BravoRepository(
         quantityInBaseUnit: BigDecimal,
         transferDate: Long,
         notes: String,
-        userId: Long
+        userId: Long,
+        idempotencyKey: String? = null
     ): Pair<StockMovementResult, StockMovementResult> = inventoryEngine.transferStock(
-        companyId, branchId, fromWarehouseId, toWarehouseId, itemId, quantityInBaseUnit, transferDate, notes, userId
+        companyId, branchId, fromWarehouseId, toWarehouseId, itemId, quantityInBaseUnit, transferDate, notes, userId, idempotencyKey
     )
 
     suspend fun postStockCountAdjustment(
@@ -719,9 +737,10 @@ class BravoRepository(
         unitCostOverrideBase: BigDecimal?,
         adjustmentDate: Long,
         notes: String,
-        userId: Long
+        userId: Long,
+        varianceAccountId: Long? = null
     ): StockMovementResult = inventoryEngine.postStockCountAdjustment(
-        companyId, branchId, warehouseId, itemId, countedQtyBase, unitCostOverrideBase, adjustmentDate, notes, userId
+        companyId, branchId, warehouseId, itemId, countedQtyBase, unitCostOverrideBase, adjustmentDate, notes, userId, varianceAccountId
     )
 
     suspend fun createBom(cmd: CreateBomCommand): BomWithLines = manufacturingEngine.createBom(cmd)
@@ -811,6 +830,9 @@ class BravoRepository(
 
     suspend fun computeSupplierAging(companyId: Long, asOfDate: Long): List<PartyAgingRow> =
         reportsEngine.computeSupplierAging(companyId, asOfDate)
+
+    suspend fun generatePartyStatement(companyId: Long, partyId: Long, fromDate: Long, toDate: Long): PartyStatementReport =
+        reportsEngine.generatePartyStatement(companyId, partyId, fromDate, toDate)
 
     // AI Financial Advisor + Local Document Inspection
     suspend fun runFullAiAudit(companyId: Long, fromDate: Long, toDate: Long): FinancialHealthAnalysis =

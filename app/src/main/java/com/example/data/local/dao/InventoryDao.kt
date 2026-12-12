@@ -40,6 +40,9 @@ interface InventoryDao {
     @Query("SELECT * FROM warehouses WHERE id = :id LIMIT 1")
     suspend fun getWarehouseById(id: Long): WarehouseEntity?
 
+    @Query("SELECT * FROM warehouses WHERE companyId = :companyId AND UPPER(code) = UPPER(:code) LIMIT 1")
+    suspend fun getWarehouseByCode(companyId: Long, code: String): WarehouseEntity?
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertWarehouse(warehouse: WarehouseEntity): Long
 
@@ -58,6 +61,9 @@ interface InventoryDao {
 
     @Query("SELECT * FROM inventory_items WHERE id = :id LIMIT 1")
     suspend fun getItemById(id: Long): InventoryItemEntity?
+
+    @Query("SELECT * FROM inventory_items WHERE companyId = :companyId AND UPPER(sku) = UPPER(:sku) LIMIT 1")
+    suspend fun getItemBySku(companyId: Long, sku: String): InventoryItemEntity?
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertItem(item: InventoryItemEntity): Long
@@ -90,6 +96,19 @@ interface InventoryDao {
 
     @Query("SELECT * FROM stock_movements WHERE companyId = :companyId ORDER BY movementDate ASC, id ASC")
     suspend fun getMovementsForCompany(companyId: Long): List<StockMovementEntity>
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM stock_movements
+        WHERE companyId = :companyId
+          AND referenceType = :referenceType
+          AND referenceNumber = :referenceNumber
+        """
+    )
+    suspend fun countMovementsByReference(companyId: Long, referenceType: String, referenceNumber: String): Int
+
+    @Query("UPDATE stock_movements SET journalEntryId = :journalEntryId WHERE id = :movementId")
+    suspend fun updateMovementJournalEntryId(movementId: Long, journalEntryId: Long)
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertMovement(movement: StockMovementEntity): Long
