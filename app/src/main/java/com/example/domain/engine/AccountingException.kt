@@ -96,6 +96,12 @@ sealed class AccountingException(override val message: String) : Exception(messa
     class InvalidPinCredentials :
         AccountingException("اسم المستخدم أو رمز الدخول (PIN) غير صحيح")
 
+    class AccountLockedOut(remainingSeconds: Long) :
+        AccountingException("تم إيقاف المحاولات مؤقتاً بعد تكرار الرمز الخاطئ؛ حاول بعد $remainingSeconds ثانية")
+
+    class SessionLocked :
+        AccountingException("الجلسة مقفلة أو غير مصادق عليها؛ يرجى تسجيل الدخول برمز PIN أولاً")
+
     class EntityNotFound(entityName: String) :
         AccountingException("العنصر المطلوب غير موجود: $entityName")
 

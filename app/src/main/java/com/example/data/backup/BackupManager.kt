@@ -90,7 +90,20 @@ class BackupManager(
                     CurrencyDto(it.code, it.nameAr, it.nameEn, it.symbol, it.decimalPlaces, it.isBase, it.isActive, it.updatedAt)
                 },
                 users = db.securityDao().getAllUsers().map {
-                    UserDto(it.id, it.username, it.fullNameAr, it.role.name, it.pinHash, it.customPermissionsCsv, it.isActive, it.createdAt)
+                    UserDto(
+                        id = it.id,
+                        username = it.username,
+                        fullNameAr = it.fullNameAr,
+                        role = it.role.name,
+                        pinHash = it.pinHash,
+                        customPermissionsCsv = it.customPermissionsCsv,
+                        isActive = it.isActive,
+                        createdAt = it.createdAt,
+                        pinSalt = it.pinSalt,
+                        failedLoginAttempts = it.failedLoginAttempts,
+                        lockedUntilEpochMs = it.lockedUntilEpochMs,
+                        mustChangePin = it.mustChangePin
+                    )
                 },
                 companies = db.organizationDao().getAllCompanies().map {
                     CompanyDto(it.id, it.code, it.nameAr, it.nameEn, it.taxNumber, it.commercialReg, it.activityType.name, it.baseCurrencyCode, it.isActive, it.syncUuid, it.updatedAt, it.syncStatus.name)
@@ -286,7 +299,20 @@ class BackupManager(
             }
             payload.users.forEach {
                 db.securityDao().insertUser(
-                    UserEntity(it.id, it.username, it.fullNameAr, UserRole.valueOf(it.role), it.pinHash, it.customPermissionsCsv, it.isActive, it.createdAt)
+                    UserEntity(
+                        id = it.id,
+                        username = it.username,
+                        fullNameAr = it.fullNameAr,
+                        role = UserRole.valueOf(it.role),
+                        pinHash = it.pinHash,
+                        pinSalt = it.pinSalt,
+                        failedLoginAttempts = it.failedLoginAttempts,
+                        lockedUntilEpochMs = it.lockedUntilEpochMs,
+                        mustChangePin = it.mustChangePin,
+                        customPermissionsCsv = it.customPermissionsCsv,
+                        isActive = it.isActive,
+                        createdAt = it.createdAt
+                    )
                 )
             }
             payload.companies.forEach {

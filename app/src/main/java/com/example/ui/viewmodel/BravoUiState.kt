@@ -93,6 +93,8 @@ data class ComprehensiveReportsBundle(
 data class BravoUiState(
     val isLoading: Boolean = true,
     val isSessionUnlocked: Boolean = false,
+    val isFirstRunSetupRequired: Boolean = false,
+    val requiresPinChange: Boolean = false,
     val companies: List<CompanyEntity> = emptyList(),
     val activeCompany: CompanyEntity? = null,
     val branches: List<BranchEntity> = emptyList(),

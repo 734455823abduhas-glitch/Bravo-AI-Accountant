@@ -44,6 +44,8 @@ import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.UnfoldLess
 import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -65,6 +67,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -161,7 +164,8 @@ fun ChartOfAccountsScreen(
     onDeleteAccount: (Long) -> Unit,
     onOpenStatement: (AccountEntity) -> Unit,
     onExportCoaExcel: () -> Unit,
-    onImportCoaExcel: () -> Unit,
+    onDownloadCoaTemplate: () -> Unit,
+    onImportCoaExcel: (updateExisting: Boolean) -> Unit,
     onLookupHistoricalRate: suspend (String, Long) -> BigDecimal?,
     onSaveOpeningDraft: (
         batchId: Long?,
@@ -195,6 +199,7 @@ fun ChartOfAccountsScreen(
     var collapsedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
 
     var showAccountDialog by remember { mutableStateOf(false) }
+    var showImportDialog by remember { mutableStateOf(false) }
     var editingAccount by remember { mutableStateOf<AccountEntity?>(null) }
     var preselectedParent by remember { mutableStateOf<AccountEntity?>(null) }
 
@@ -388,7 +393,7 @@ fun ChartOfAccountsScreen(
                                 Text("تصدير Excel", fontSize = 12.sp, maxLines = 1)
                             }
                             OutlinedButton(
-                                onClick = onImportCoaExcel,
+                                onClick = { showImportDialog = true },
                                 colors = toolbarBtnColors,
                                 border = toolbarBorder,
                                 contentPadding = toolbarPadding,
@@ -399,6 +404,19 @@ fun ChartOfAccountsScreen(
                                 Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("استيراد Excel", fontSize = 12.sp, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = onDownloadCoaTemplate,
+                                colors = toolbarBtnColors,
+                                border = toolbarBorder,
+                                contentPadding = toolbarPadding,
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 34.dp)
+                                    .testTag("download_coa_template_btn")
+                            ) {
+                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("نموذج Excel", fontSize = 12.sp, maxLines = 1)
                             }
                             OutlinedButton(
                                 onClick = { isTableView = !isTableView },
@@ -661,6 +679,94 @@ fun ChartOfAccountsScreen(
             }
         )
     }
+
+    if (showImportDialog) {
+        CoaExcelImportDialog(
+            onDismiss = { showImportDialog = false },
+            onDownloadTemplate = onDownloadCoaTemplate,
+            onPickFile = { updateExisting ->
+                showImportDialog = false
+                onImportCoaExcel(updateExisting)
+            }
+        )
+    }
+}
+
+@Composable
+private fun CoaExcelImportDialog(
+    onDismiss: () -> Unit,
+    onDownloadTemplate: () -> Unit,
+    onPickFile: (updateExisting: Boolean) -> Unit
+) {
+    var updateExisting by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text("استيراد شجرة الحسابات (Excel / CSV)", fontWeight = FontWeight.Bold)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "يدعم المستورد ملفات XLSX و CSV/TSV بعناوين عربية أو إنجليزية بأي ترتيب للأعمدة، ويتجاهل الصفوف الفارغة وصفوف العناوين المكررة:",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text("• الأعمدة المطلوبة: رقم الحساب (code) + الاسم العربي / اسم الحساب (name_ar)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        Text("• الأعمدة الاختيارية: الحساب الأب (parent_code)، نوع الحساب (type)، طبيعة الحساب (normal_balance)، التصنيف، حساب حركة (نعم/لا)، العملة، نشط، ملاحظات", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("تحديث الحسابات الموجودة", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                        Text("عند التفعيل يتم تحديث اسم وتصنيف الحسابات المكررة بدلاً من تخطيها", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(
+                        checked = updateExisting,
+                        onCheckedChange = { updateExisting = it }
+                    )
+                }
+                OutlinedButton(
+                    onClick = onDownloadTemplate,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dialog_download_coa_template_btn")
+                ) {
+                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("تنزيل نموذج Excel المطابق (.xlsx)")
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onPickFile(updateExisting) },
+                colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary, contentColor = PureWhite),
+                modifier = Modifier.testTag("dialog_pick_coa_file_btn")
+            ) {
+                Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("اختيار ملف Excel / CSV")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("إلغاء")
+            }
+        }
+    )
 }
 
 @Composable

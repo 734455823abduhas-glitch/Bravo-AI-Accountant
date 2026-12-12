@@ -86,6 +86,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -94,6 +95,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.math.BigDecimal
@@ -120,15 +122,37 @@ class BravoViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.initializeDatabase()
             val companies = repository.observeCompanies().first()
-            val users = repository.observeUsers().first()
             if (repository.activeCompanyIdFlow.first() == null && companies.isNotEmpty()) {
                 repository.setActiveCompany(companies.first().id)
             }
-            if (repository.activeUserIdFlow.first() == null && users.isNotEmpty()) {
-                repository.setActiveUser(users.first().id, companies.firstOrNull()?.id)
-            }
+            // Never auto-activate any user across startup; always require PIN authentication
             isInitialized.value = true
             refreshAllReports()
+        }
+
+        // Auto-lock periodically when user stays idle while unlocked
+        viewModelScope.launch {
+            while (isActive) {
+                delay(10_000L)
+                if (repository.checkIdleTimeout()) {
+                    showMessage("تم قفل الجلسة تلقائياً بعد انتهاء مهلة عدم النشاط", isError = true)
+                }
+            }
+        }
+
+        // Automatically lock if the authenticated active user is deactivated or removed
+        viewModelScope.launch {
+            combine(
+                repository.sessionUnlockedFlow,
+                repository.activeUserIdFlow,
+                repository.observeUsers()
+            ) { unlocked, activeId, users ->
+                unlocked && (activeId == null || users.none { it.id == activeId && it.isActive })
+            }.collect { shouldLock ->
+                if (shouldLock) {
+                    repository.lockSession()
+                }
+            }
         }
     }
 
@@ -140,7 +164,7 @@ class BravoViewModel(application: Application) : AndroidViewModel(application) {
         repository.activeUserIdFlow
     ) { companies, activeCompanyId, activeBranchId, users, activeUserId ->
         val company = companies.firstOrNull { it.id == activeCompanyId } ?: companies.firstOrNull()
-        val user = users.firstOrNull { it.id == activeUserId } ?: users.firstOrNull()
+        val user = activeUserId?.let { uid -> users.firstOrNull { it.id == uid && it.isActive } }
         SessionSlice(companies, company, activeBranchId, users, user)
     }
 
@@ -280,9 +304,12 @@ class BravoViewModel(application: Application) : AndroidViewModel(application) {
     ) { session, data, meta, rep, ai ->
         val tree = repository.chartOfAccountsEngine.buildTreeNodes(data.accounts, data.postedLines)
         val summary = repository.accountingEngine.computeDashboardSummary(data.accounts, data.journalEntries)
+        val effectiveUnlocked = meta.unlocked && session.activeUser != null
         BravoUiState(
             isLoading = !meta.ready,
-            isSessionUnlocked = meta.unlocked,
+            isSessionUnlocked = effectiveUnlocked,
+            isFirstRunSetupRequired = meta.ready && session.users.isEmpty(),
+            requiresPinChange = effectiveUnlocked && (session.activeUser?.mustChangePin == true),
             companies = session.companies,
             activeCompany = session.activeCompany,
             branches = data.branches,
@@ -343,9 +370,19 @@ class BravoViewModel(application: Application) : AndroidViewModel(application) {
         crossinline block: suspend (CompanyEntity, BranchEntity, UserEntity) -> Unit
     ) {
         viewModelScope.launch {
+            if (!repository.isSessionUnlockedNow()) {
+                showMessage("الجلسة مقفلة؛ يرجى تسجيل الدخول برمز PIN أولاً", isError = true)
+                return@launch
+            }
+            val authUserId = runCatching { repository.requireActiveAuthenticatedUserId() }.getOrNull() ?: return@launch
             val company = uiState.value.activeCompany ?: return@launch
             val branch = uiState.value.activeBranch ?: return@launch
-            val user = uiState.value.activeUser ?: return@launch
+            val user = uiState.value.activeUser?.takeIf { it.id == authUserId && it.isActive } ?: run {
+                repository.lockSession()
+                showMessage("انتهت صلاحية الجلسة؛ يرجى تسجيل الدخول مجدداً", isError = true)
+                return@launch
+            }
+            repository.recordUserActivity()
             runCatching { block(company, branch, user) }
                 .onSuccess {
                     afterSuccess()
@@ -363,7 +400,53 @@ class BravoViewModel(application: Application) : AndroidViewModel(application) {
             .onFailure { showMessage(it.message ?: "بيانات الدخول غير صحيحة", isError = true) }
     }
 
-    fun lockSession() = viewModelScope.launch { repository.lockSession() }
+    fun setupInitialAdmin(username: String, fullNameAr: String, pin: String) = viewModelScope.launch {
+        runCatching { repository.setupInitialAdmin(username, fullNameAr, pin, uiState.value.activeCompany?.id) }
+            .onSuccess { showMessage("تم تأسيس حساب مدير النظام (${it.username}) وتفعيله بنجاح") }
+            .onFailure { showMessage(it.message ?: "تعذر إعداد حساب المدير", isError = true) }
+    }
+
+    fun switchUserWithPin(
+        targetUserId: Long,
+        pin: String,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) = viewModelScope.launch {
+        if (!repository.isSessionUnlockedNow()) {
+            val msg = "الجلسة مقفلة؛ يرجى تسجيل الدخول أولاً"
+            onError(msg)
+            showMessage(msg, isError = true)
+            return@launch
+        }
+        runCatching { repository.switchUserWithPin(targetUserId, pin, uiState.value.activeCompany?.id) }
+            .onSuccess { target ->
+                onSuccess()
+                showMessage("تم تبديل المستخدم النشط إلى: ${target.fullNameAr} (${target.role.labelAr})")
+            }
+            .onFailure { err ->
+                val msg = err.message ?: "رمز PIN غير صحيح"
+                onError(msg)
+                showMessage(msg, isError = true)
+            }
+    }
+
+    fun recordUserInteraction() = repository.recordUserActivity()
+
+    fun setAwaitingExternalActivity(awaiting: Boolean) {
+        repository.isAwaitingExternalActivity = awaiting
+    }
+
+    fun onAppBackgrounded() = repository.onAppBackgrounded()
+
+    fun onAppForegrounded() {
+        if (repository.onAppForegrounded()) {
+            showMessage("تم قفل الجلسة تلقائياً عند العودة للحفاظ على الأمان", isError = true)
+        }
+    }
+
+    fun lockSession() {
+        repository.lockSession()
+    }
 
     fun createUser(username: String, fullNameAr: String, role: UserRole, pin: String, customPerms: Set<Permission>?, onDone: () -> Unit = {}) =
         launchAction({ "تم إنشاء المستخدم $username بنجاح" }, { onDone() }) { c, _, u ->
@@ -381,19 +464,24 @@ class BravoViewModel(application: Application) : AndroidViewModel(application) {
         }
 
     fun switchCompany(companyId: Long) = viewModelScope.launch {
+        if (!repository.isSessionUnlockedNow()) {
+            showMessage("الجلسة مقفلة؛ يرجى تسجيل الدخول أولاً", isError = true)
+            return@launch
+        }
+        repository.recordUserActivity()
         repository.setActiveCompany(companyId)
         refreshAllReports()
         showMessage("تم التبديل إلى الشركة المحددة")
     }
 
     fun switchBranch(branchId: Long) = viewModelScope.launch {
+        if (!repository.isSessionUnlockedNow()) {
+            showMessage("الجلسة مقفلة؛ يرجى تسجيل الدخول أولاً", isError = true)
+            return@launch
+        }
+        repository.recordUserActivity()
         repository.setActiveBranch(branchId)
         showMessage("تم تغيير الفرع النشط")
-    }
-
-    fun switchUser(userId: Long) = viewModelScope.launch {
-        repository.setActiveUser(userId, uiState.value.activeCompany?.id)
-        showMessage("تم تبديل المستخدم النشط")
     }
 
     // Reports & Statements
@@ -546,19 +634,40 @@ class BravoViewModel(application: Application) : AndroidViewModel(application) {
         repository.deleteAccount(accountId, u.id)
     }
 
+    fun exportCoaTemplateExcel(): Result<ByteArray> {
+        if (!repository.isSessionUnlockedNow()) {
+            return Result.failure(IllegalStateException("الجلسة مقفلة؛ يرجى تسجيل الدخول أولاً"))
+        }
+        repository.recordUserActivity()
+        return runCatching { repository.exportCoaTemplateExcel() }
+            .onSuccess { showMessage("تم تنزيل نموذج Excel المطابق لاستيراد شجرة الحسابات") }
+            .onFailure { showMessage(it.message ?: "تعذر إنشاء نموذج Excel", isError = true) }
+    }
+
     suspend fun exportCoaExcel(): Result<ByteArray> {
+        if (!repository.isSessionUnlockedNow()) {
+            return Result.failure(IllegalStateException("الجلسة مقفلة؛ يرجى تسجيل الدخول أولاً"))
+        }
         val c = uiState.value.activeCompany ?: return Result.failure(IllegalStateException("لا توجد شركة نشطة"))
         val u = uiState.value.activeUser ?: return Result.failure(IllegalStateException("لا يوجد مستخدم نشط"))
+        repository.recordUserActivity()
         return runCatching { repository.exportCoaExcel(c.id, u.id) }
             .onSuccess { showMessage("تم تصدير شجرة الحسابات Excel بنجاح") }
             .onFailure { showMessage(it.message ?: "تعذر التصدير", isError = true) }
     }
 
-    fun importCoaExcel(bytes: ByteArray, updateExisting: Boolean = false) =
-        launchAction({ "تم استيراد شجرة الحسابات من Excel" }) { c, _, u ->
+    fun importCoaExcel(bytes: ByteArray, updateExisting: Boolean = false) {
+        var summaryMsg = "تم استيراد شجرة الحسابات من Excel"
+        launchAction({ summaryMsg }) { c, _, u ->
             val res = repository.importCoaExcel(c.id, bytes, updateExisting, u.id)
-            showMessage("أضيف ${res.insertedCount}، حُدّث ${res.updatedCount}، تخطي ${res.skippedCount}")
+            val errSuffix = if (res.errors.isNotEmpty()) {
+                " • ملاحظات (${res.errors.size}): ${res.errors.first()}"
+            } else {
+                ""
+            }
+            summaryMsg = "أضيف ${res.insertedCount}، حُدّث ${res.updatedCount}، تخطي ${res.skippedCount}$errSuffix"
         }
+    }
 
     fun saveOpeningBalanceDraft(batchId: Long?, fiscalYearId: Long, asOfDate: Long, description: String, lines: List<OpeningBalanceLineInput>, onSaved: (Long) -> Unit = {}) =
         launchAction({ "تم حفظ مسودة الأرصدة الافتتاحية" }) { c, b, u ->
@@ -739,7 +848,12 @@ class BravoViewModel(application: Application) : AndroidViewModel(application) {
 
     fun createCompany(code: String, nameAr: String, nameEn: String, activityType: ActivityType, baseCurrencyCode: String, taxNumber: String?, onSuccess: () -> Unit = {}) =
         viewModelScope.launch {
+            if (!repository.isSessionUnlockedNow()) {
+                showMessage("الجلسة مقفلة؛ يرجى تسجيل الدخول أولاً", isError = true)
+                return@launch
+            }
             val u = uiState.value.activeUser ?: return@launch
+            repository.recordUserActivity()
             runCatching { repository.createCompany(code, nameAr, nameEn, activityType, baseCurrencyCode, taxNumber, u.id) }
                 .onSuccess {
                     repository.setActiveCompany(it.id)
@@ -763,8 +877,18 @@ class BravoViewModel(application: Application) : AndroidViewModel(application) {
 
     // AI Advisor + Document Inspection
     fun runAiAudit() = viewModelScope.launch {
+        if (!repository.isSessionUnlockedNow()) {
+            showMessage("الجلسة مقفلة؛ يرجى تسجيل الدخول أولاً", isError = true)
+            return@launch
+        }
+        val u = uiState.value.activeUser ?: return@launch
+        if (!u.effectivePermissions().contains(Permission.USE_AI_ADVISOR)) {
+            showMessage("ليس لدى المستخدم (${u.username}) صلاحية استخدام المساعد الذكي", isError = true)
+            return@launch
+        }
         val c = uiState.value.activeCompany ?: return@launch
         val b = uiState.value.reportsBundle
+        repository.recordUserActivity()
         isAiRunningState.value = true
         runCatching { repository.runFullAiAudit(c.id, b.fromDate, b.toDate) }
             .onSuccess { aiAnalysisState.value = it; showMessage("اكتمل التدقيق المالي الذكي محلياً") }
@@ -778,6 +902,11 @@ class BravoViewModel(application: Application) : AndroidViewModel(application) {
         }
 
     fun inspectPickedFile(uri: Uri, displayName: String) = viewModelScope.launch {
+        if (!repository.isSessionUnlockedNow()) {
+            showMessage("الجلسة مقفلة؛ يرجى تسجيل الدخول أولاً", isError = true)
+            return@launch
+        }
+        repository.recordUserActivity()
         runCatching {
             withContext(Dispatchers.IO) {
                 val summary = repository.inspectFinancialFile(uri, displayName)
@@ -810,14 +939,23 @@ class BravoViewModel(application: Application) : AndroidViewModel(application) {
     fun buildTrialBalanceCsv(): String? = uiState.value.trialBalance?.let { repository.reportExportGateway.exportTrialBalanceCsv(it) }
 
     suspend fun exportBackupJson(): Result<String> {
+        if (!repository.isSessionUnlockedNow()) {
+            return Result.failure(IllegalStateException("الجلسة مقفلة؛ يرجى تسجيل الدخول أولاً"))
+        }
         val u = uiState.value.activeUser ?: return Result.failure(IllegalStateException("لا يوجد مستخدم نشط"))
+        repository.recordUserActivity()
         return runCatching { repository.exportBackupJson(u.id) }
             .onSuccess { showMessage("تم إنشاء ملف النسخة الاحتياطية الكاملة بنجاح") }
             .onFailure { showMessage(it.message ?: "فشل إنشاء النسخة الاحتياطية", isError = true) }
     }
 
     fun restoreBackupJson(rawJson: String) = viewModelScope.launch {
+        if (!repository.isSessionUnlockedNow()) {
+            showMessage("الجلسة مقفلة؛ يرجى تسجيل الدخول أولاً", isError = true)
+            return@launch
+        }
         val u = uiState.value.activeUser ?: return@launch
+        repository.recordUserActivity()
         runCatching { repository.restoreBackupJson(rawJson, u.id) }
             .onSuccess {
                 repository.observeCompanies().first().firstOrNull()?.let { repository.setActiveCompany(it.id) }

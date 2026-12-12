@@ -590,9 +590,13 @@ class ClosingReportingAiAndSecurityTest {
             .build()
         FrameworkSQLiteOpenHelperFactory().create(config).writableDatabase.close()
 
-        // Open with Room v3 databaseBuilder using real MIGRATION_1_2 and MIGRATION_2_3 (strict Room schema validation!)
+        // Open with Room v4 databaseBuilder using real MIGRATION_1_2, MIGRATION_2_3, and MIGRATION_3_4 (strict Room schema validation!)
         val upgradedDb = Room.databaseBuilder(context, BravoAccountingDatabase::class.java, dbPath)
-            .addMigrations(BravoAccountingDatabase.MIGRATION_1_2, BravoAccountingDatabase.MIGRATION_2_3)
+            .addMigrations(
+                BravoAccountingDatabase.MIGRATION_1_2,
+                BravoAccountingDatabase.MIGRATION_2_3,
+                BravoAccountingDatabase.MIGRATION_3_4
+            )
             .allowMainThreadQueries()
             .build()
 
@@ -603,6 +607,10 @@ class ClosingReportingAiAndSecurityTest {
         val upgradedUser = upgradedDb.securityDao().getUserByUsername("admin")
         assertNotNull(upgradedUser)
         assertEquals(null, upgradedUser!!.customPermissionsCsv)
+        assertEquals(null, upgradedUser.pinSalt)
+        assertEquals(0, upgradedUser.failedLoginAttempts)
+        assertEquals(0L, upgradedUser.lockedUntilEpochMs)
+        assertFalse(upgradedUser.mustChangePin)
 
         upgradedDb.close()
     }

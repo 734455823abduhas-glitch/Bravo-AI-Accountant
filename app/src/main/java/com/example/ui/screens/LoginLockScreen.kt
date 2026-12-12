@@ -4,9 +4,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,9 +16,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -43,21 +40,25 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import com.example.data.local.entity.UserEntity
 import com.example.ui.theme.CrimsonAccent
 import com.example.ui.theme.NavyContainer
 import com.example.ui.theme.NavyPrimary
 import com.example.ui.theme.PureWhite
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LoginLockScreen(
-    users: List<UserEntity>,
+    isFirstRunSetup: Boolean,
     errorMessage: String?,
-    onLogin: (String, String) -> Unit
+    onLogin: (String, String) -> Unit,
+    onSetupInitialAdmin: (username: String, fullNameAr: String, pin: String) -> Unit
 ) {
-    var username by remember { mutableStateOf("admin") }
-    var pin by remember { mutableStateOf("") }
+    var username by remember(isFirstRunSetup) { mutableStateOf("") }
+    var fullNameAr by remember(isFirstRunSetup) { mutableStateOf("") }
+    var pin by remember(isFirstRunSetup) { mutableStateOf("") }
+    var confirmPin by remember(isFirstRunSetup) { mutableStateOf("") }
+    var localError by remember(isFirstRunSetup) { mutableStateOf<String?>(null) }
+
+    val activeError = localError ?: errorMessage
 
     Surface(
         color = MaterialTheme.colorScheme.background,
@@ -91,8 +92,8 @@ fun LoginLockScreen(
                         shape = RoundedCornerShape(16.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Lock,
-                            contentDescription = "قفل النظام المحاسبي",
+                            imageVector = if (isFirstRunSetup) Icons.Default.AdminPanelSettings else Icons.Default.Lock,
+                            contentDescription = if (isFirstRunSetup) "إعداد مدير النظام" else "قفل النظام المحاسبي",
                             tint = NavyPrimary,
                             modifier = Modifier
                                 .padding(14.dp)
@@ -106,86 +107,134 @@ fun LoginLockScreen(
                         color = NavyPrimary
                     )
                     Text(
-                        text = "نظام براڤو المحاسبي المتكامل والذكي — تسجيل الدخول المحمي بـ PIN",
+                        text = if (isFirstRunSetup) {
+                            "التشغيل الأول: أنشئ حساب مدير النظام الرئيسي برمز PIN قوي ومشفر"
+                        } else {
+                            "نظام براڤو المحاسبي المتكامل والذكي — أدخل بياناتك ورمز PIN للمتابعة"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
-                    OutlinedTextField(
-                        value = username,
-                        onValueChange = { username = it },
-                        label = { Text("اسم المستخدم") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("login_username_input")
-                    )
-
-                    OutlinedTextField(
-                        value = pin,
-                        onValueChange = { pin = it },
-                        label = { Text("رمز الدخول السري (PIN)") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("login_pin_input")
-                    )
-
-                    if (!errorMessage.isNullOrBlank()) {
-                        Text(
-                            text = errorMessage,
-                            color = CrimsonAccent,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Bold
+                    if (isFirstRunSetup) {
+                        OutlinedTextField(
+                            value = username,
+                            onValueChange = { username = it; localError = null },
+                            label = { Text("اسم المستخدم لمدير النظام (إنجليزي)") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("setup_username_input")
                         )
-                    }
 
-                    Button(
-                        onClick = { onLogin(username, pin) },
-                        colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary, contentColor = PureWhite),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("login_submit_btn")
-                    ) {
-                        Icon(Icons.Default.VerifiedUser, contentDescription = null)
-                        Spacer(Modifier.size(8.dp))
-                        Text("دخول إلى النظام", fontWeight = FontWeight.Bold)
-                    }
+                        OutlinedTextField(
+                            value = fullNameAr,
+                            onValueChange = { fullNameAr = it; localError = null },
+                            label = { Text("الاسم الكامل بالعربية") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("setup_fullname_input")
+                        )
 
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            "اختيار سريع للحسابات الافتراضية (اضغط للتعبئة):",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        OutlinedTextField(
+                            value = pin,
+                            onValueChange = { pin = it; localError = null },
+                            label = { Text("رمز الدخول السري PIN (4 أرقام+ غير مكرر)") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("setup_pin_input")
                         )
-                        val defaults = mapOf(
-                            "admin" to "0000",
-                            "chief" to "1111",
-                            "accountant" to "2222",
-                            "auditor" to "3333"
+
+                        OutlinedTextField(
+                            value = confirmPin,
+                            onValueChange = { confirmPin = it; localError = null },
+                            label = { Text("تأكيد رمز الدخول PIN") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("setup_confirm_pin_input")
                         )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+
+                        if (!activeError.isNullOrBlank()) {
+                            Text(
+                                text = activeError,
+                                color = CrimsonAccent,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        Button(
+                            onClick = {
+                                if (pin.trim() != confirmPin.trim()) {
+                                    localError = "تأكيد رمز PIN غير متطابق"
+                                } else {
+                                    localError = null
+                                    onSetupInitialAdmin(username, fullNameAr, pin)
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary, contentColor = PureWhite),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("setup_admin_submit_btn")
                         ) {
-                            users.filter { it.isActive }.forEach { u ->
-                                AssistChip(
-                                    onClick = {
-                                        username = u.username
-                                        defaults[u.username]?.let { pin = it }
-                                    },
-                                    label = {
-                                        val hint = defaults[u.username]?.let { " ($it)" } ?: ""
-                                        Text("${u.fullNameAr}$hint")
-                                    }
-                                )
-                            }
+                            Icon(Icons.Default.VerifiedUser, contentDescription = null)
+                            Spacer(Modifier.size(8.dp))
+                            Text("إنشاء حساب المدير والدخول", fontWeight = FontWeight.Bold)
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = username,
+                            onValueChange = { username = it; localError = null },
+                            label = { Text("اسم المستخدم") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("login_username_input")
+                        )
+
+                        OutlinedTextField(
+                            value = pin,
+                            onValueChange = { pin = it; localError = null },
+                            label = { Text("رمز الدخول السري (PIN)") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("login_pin_input")
+                        )
+
+                        if (!activeError.isNullOrBlank()) {
+                            Text(
+                                text = activeError,
+                                color = CrimsonAccent,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        Button(
+                            onClick = {
+                                localError = null
+                                onLogin(username, pin)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary, contentColor = PureWhite),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("login_submit_btn")
+                        ) {
+                            Icon(Icons.Default.VerifiedUser, contentDescription = null)
+                            Spacer(Modifier.size(8.dp))
+                            Text("دخول إلى النظام", fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -193,3 +242,4 @@ fun LoginLockScreen(
         }
     }
 }
+

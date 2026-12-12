@@ -77,7 +77,11 @@ data class UserDto(
     val pinHash: String,
     val customPermissionsCsv: String? = null,
     val isActive: Boolean,
-    val createdAt: Long
+    val createdAt: Long,
+    val pinSalt: String? = null,
+    val failedLoginAttempts: Int = 0,
+    val lockedUntilEpochMs: Long = 0L,
+    val mustChangePin: Boolean = false
 )
 
 @JsonClass(generateAdapter = true)

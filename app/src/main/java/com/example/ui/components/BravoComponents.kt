@@ -13,25 +13,36 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -40,7 +51,10 @@ import com.example.core.decimal.DecimalMath
 import com.example.data.local.entity.BranchEntity
 import com.example.data.local.entity.CompanyEntity
 import com.example.data.local.entity.UserEntity
+import com.example.ui.theme.CrimsonAccent
 import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.NavyPrimary
+import com.example.ui.theme.PureWhite
 import java.math.BigDecimal
 
 @Composable
@@ -131,6 +145,63 @@ fun SectionHeader(
 }
 
 @Composable
+fun SwitchUserPinDialog(
+    targetUser: UserEntity,
+    errorMessage: String?,
+    onDismiss: () -> Unit,
+    onConfirmPin: (String) -> Unit
+) {
+    var pin by remember(targetUser.id) { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text("التحقق من الهوية قبل التبديل", fontWeight = FontWeight.Bold)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "أدخل رمز PIN الخاص بالحساب: ${targetUser.fullNameAr} (${targetUser.username} • ${targetUser.role.labelAr})",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                OutlinedTextField(
+                    value = pin,
+                    onValueChange = { pin = it },
+                    label = { Text("رمز PIN للمستخدم المستهدف") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("switch_user_pin_input")
+                )
+                if (!errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = errorMessage,
+                        color = CrimsonAccent,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirmPin(pin) },
+                colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary, contentColor = PureWhite),
+                modifier = Modifier.testTag("switch_user_confirm_btn")
+            ) {
+                Text("تأكيد والتبديل")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("إلغاء")
+            }
+        }
+    )
+}
+
+@Composable
 fun ContextSwitcherDialog(
     companies: List<CompanyEntity>,
     activeCompany: CompanyEntity?,
@@ -140,9 +211,12 @@ fun ContextSwitcherDialog(
     activeUser: UserEntity?,
     onSelectCompany: (Long) -> Unit,
     onSelectBranch: (Long) -> Unit,
-    onSelectUser: (Long) -> Unit,
+    onSwitchUserWithPin: (targetUserId: Long, pin: String, onSuccess: () -> Unit, onError: (String) -> Unit) -> Unit,
     onDismiss: () -> Unit
 ) {
+    var pendingSwitchUser by remember { mutableStateOf<UserEntity?>(null) }
+    var switchError by remember { mutableStateOf<String?>(null) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -219,8 +293,8 @@ fun ContextSwitcherDialog(
                 }
 
                 HorizontalDivider()
-                Text("المستخدم والصلاحية (RBAC)", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
-                users.forEach { user ->
+                Text("تبديل المستخدم (يتطلب رمز PIN)", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
+                users.filter { it.isActive }.forEach { user ->
                     val selected = user.id == activeUser?.id
                     Card(
                         colors = CardDefaults.cardColors(
@@ -229,7 +303,11 @@ fun ContextSwitcherDialog(
                         border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onSelectUser(user.id) }
+                            .testTag("context_user_${user.username}")
+                            .clickable(enabled = !selected) {
+                                switchError = null
+                                pendingSwitchUser = user
+                            }
                     ) {
                         Row(
                             modifier = Modifier.padding(10.dp),
@@ -256,4 +334,29 @@ fun ContextSwitcherDialog(
             }
         }
     )
+
+    pendingSwitchUser?.let { target ->
+        SwitchUserPinDialog(
+            targetUser = target,
+            errorMessage = switchError,
+            onDismiss = {
+                pendingSwitchUser = null
+                switchError = null
+            },
+            onConfirmPin = { pin ->
+                onSwitchUserWithPin(
+                    target.id,
+                    pin,
+                    {
+                        pendingSwitchUser = null
+                        switchError = null
+                    },
+                    { err ->
+                        switchError = err
+                    }
+                )
+            }
+        )
+    }
 }
+

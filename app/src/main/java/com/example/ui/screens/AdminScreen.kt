@@ -63,6 +63,7 @@ import com.example.data.local.enums.Permission
 import com.example.data.local.enums.UserRole
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
+import com.example.ui.components.SwitchUserPinDialog
 import com.example.ui.theme.BalancedGreen
 import com.example.ui.theme.BalancedGreenContainer
 import com.example.ui.theme.CrimsonAccent
@@ -89,7 +90,7 @@ fun AdminScreen(
     onUpdateSettings: (Boolean, Boolean, String, String, Boolean) -> Unit,
     onSelectCompany: (Long) -> Unit,
     onSelectBranch: (Long) -> Unit,
-    onSelectUser: (Long) -> Unit,
+    onSwitchUserWithPin: (Long, String, () -> Unit, (String) -> Unit) -> Unit,
     onCreateUser: (String, String, UserRole, String, Set<Permission>?, () -> Unit) -> Unit,
     onUpdateUserPermissions: (Long, UserRole, Set<Permission>?, Boolean, String?, () -> Unit) -> Unit,
     onChangeOwnPin: (String, String, () -> Unit) -> Unit,
@@ -107,8 +108,13 @@ fun AdminScreen(
     var showAddRate by remember { mutableStateOf(false) }
     var showCreateUser by remember { mutableStateOf(false) }
     var editingUser by remember { mutableStateOf<UserEntity?>(null) }
+    var pendingSwitchUser by remember { mutableStateOf<UserEntity?>(null) }
+    var switchError by remember { mutableStateOf<String?>(null) }
     var showChangePin by remember { mutableStateOf(false) }
     var closingYearTarget by remember { mutableStateOf<FiscalYearEntity?>(null) }
+    val activePerms = state.activeUser?.effectivePermissions().orEmpty()
+    val canManageUsers = activePerms.contains(Permission.MANAGE_USERS)
+    val canViewAuditLog = activePerms.contains(Permission.VIEW_AUDIT_LOG)
 
     Column(modifier = Modifier.fillMaxSize()) {
         LazyRow(
@@ -338,8 +344,10 @@ fun AdminScreen(
                                         Spacer(Modifier.width(4.dp))
                                         Text("تغيير PIN")
                                     }
-                                    Button(onClick = { showCreateUser = true }, colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary)) {
-                                        Text("+ مستخدم")
+                                    if (canManageUsers) {
+                                        Button(onClick = { showCreateUser = true }, colors = ButtonDefaults.buttonColors(containerColor = NavyPrimary)) {
+                                            Text("+ مستخدم")
+                                        }
                                     }
                                 }
                             }
@@ -348,17 +356,26 @@ fun AdminScreen(
                     items(state.users, key = { "u_${it.id}" }) { user ->
                         val isActiveUser = user.id == state.activeUser?.id
                         Card(
-                            onClick = { onSelectUser(user.id) },
+                            onClick = {
+                                if (!isActiveUser && user.isActive) {
+                                    switchError = null
+                                    pendingSwitchUser = user
+                                }
+                            },
                             colors = CardDefaults.cardColors(containerColor = if (isActiveUser) CrimsonContainer else MaterialTheme.colorScheme.surface),
                             border = BorderStroke(1.dp, if (isActiveUser) CrimsonAccent else MaterialTheme.colorScheme.outline),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admin_user_${user.username}")
                         ) {
                             Column(modifier = Modifier.padding(12.dp)) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                     Text("${user.fullNameAr} (${user.username})${if (!user.isActive) " [موقوف]" else ""}", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                                     StatusPill(user.role.labelAr, NavyContainer, NavyPrimary)
-                                    IconButton(onClick = { editingUser = user }) {
-                                        Icon(Icons.Default.Edit, contentDescription = "تعديل الصلاحيات")
+                                    if (canManageUsers) {
+                                        IconButton(onClick = { editingUser = user }) {
+                                            Icon(Icons.Default.Edit, contentDescription = "تعديل الصلاحيات")
+                                        }
                                     }
                                 }
                                 Text(
@@ -370,15 +387,28 @@ fun AdminScreen(
                         }
                     }
 
-                    item { SectionHeader(title = "سجل التدقيق الكامل (${state.auditLogs.size})", subtitle = "سجل إلزامي غير قابل للتعديل") }
-                    items(state.auditLogs, key = { "a_${it.id}" }) { log ->
-                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline), modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.padding(10.dp)) {
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text(log.action.labelAr, fontWeight = FontWeight.Bold, color = CrimsonAccent)
-                                    Text("${log.username} • ${DateUtils.formatDateTime(log.createdAt)}", style = MaterialTheme.typography.labelSmall)
+                    if (canViewAuditLog) {
+                        item { SectionHeader(title = "سجل التدقيق الكامل (${state.auditLogs.size})", subtitle = "سجل إلزامي غير قابل للتعديل") }
+                        items(state.auditLogs, key = { "a_${it.id}" }) { log ->
+                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline), modifier = Modifier.fillMaxWidth()) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text(log.action.labelAr, fontWeight = FontWeight.Bold, color = CrimsonAccent)
+                                        Text("${log.username} • ${DateUtils.formatDateTime(log.createdAt)}", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    Text(log.summaryAr, style = MaterialTheme.typography.bodySmall)
                                 }
-                                Text(log.summaryAr, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    } else {
+                        item {
+                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline), modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    "عرض سجل التدقيق متاح لحسابات المدير ورئيس الحسابات والمراجع الداخلي فقط.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(12.dp)
+                                )
                             }
                         }
                     }
@@ -447,6 +477,29 @@ fun AdminScreen(
         ChangePinDialog({ showChangePin = false }) { oldP, newP ->
             onChangeOwnPin(oldP, newP) { showChangePin = false }
         }
+    }
+    pendingSwitchUser?.let { target ->
+        SwitchUserPinDialog(
+            targetUser = target,
+            errorMessage = switchError,
+            onDismiss = {
+                pendingSwitchUser = null
+                switchError = null
+            },
+            onConfirmPin = { pin ->
+                onSwitchUserWithPin(
+                    target.id,
+                    pin,
+                    {
+                        pendingSwitchUser = null
+                        switchError = null
+                    },
+                    { err ->
+                        switchError = err
+                    }
+                )
+            }
+        )
     }
     closingYearTarget?.let { fy ->
         AlertDialog(

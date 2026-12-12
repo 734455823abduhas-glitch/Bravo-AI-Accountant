@@ -53,6 +53,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,6 +63,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -70,6 +73,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.core.date.DateUtils
@@ -120,6 +126,20 @@ fun BravoAppShell(
     var openJournalComposer by remember { mutableStateOf(false) }
     var showContextDialog by remember { mutableStateOf(false) }
     var pendingExportKind by remember { mutableStateOf(ReportKind.TRIAL_BALANCE) }
+    var pendingImportUpdateExisting by remember { mutableStateOf(false) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
+                Lifecycle.Event.ON_START -> viewModel.onAppForegrounded()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val backupExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) {
@@ -166,6 +186,16 @@ fun BravoAppShell(
         }
     }
 
+    val coaTemplateDownloadLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportCoaTemplateExcel().onSuccess { bytes ->
+                context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+            }
+        }
+    }
+
     val coaExcelExportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     ) { uri ->
@@ -182,7 +212,9 @@ fun BravoAppShell(
         if (uri != null) {
             scope.launch {
                 val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                if (bytes != null && bytes.isNotEmpty()) viewModel.importCoaExcel(bytes)
+                if (bytes != null && bytes.isNotEmpty()) {
+                    viewModel.importCoaExcel(bytes, pendingImportUpdateExisting)
+                }
             }
         }
     }
@@ -215,9 +247,10 @@ fun BravoAppShell(
             }
         } else if (!state.isSessionUnlocked) {
             LoginLockScreen(
-                users = state.users,
+                isFirstRunSetup = state.isFirstRunSetupRequired,
                 errorMessage = if (state.isErrorSnackbar) state.snackbarMessage else null,
-                onLogin = viewModel::loginWithPin
+                onLogin = viewModel::loginWithPin,
+                onSetupInitialAdmin = viewModel::setupInitialAdmin
             )
         } else {
             val mobileNavItems = listOf(
@@ -227,7 +260,18 @@ fun BravoAppShell(
                 AppDestination.ACCOUNTING,
                 AppDestination.REPORTS
             )
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent(PointerEventPass.Initial)
+                                viewModel.recordUserInteraction()
+                            }
+                        }
+                    }
+            ) {
                 val isExpanded = maxWidth >= 600.dp
 
                 Scaffold(
@@ -409,10 +453,24 @@ fun BravoAppShell(
                                                         currentDestination = AppDestination.REPORTS
                                                     },
                                                     onExportCoaExcel = {
+                                                        viewModel.setAwaitingExternalActivity(true)
                                                         coaExcelExportLauncher.launch("Bravo_COA_${DateUtils.formatDate(System.currentTimeMillis())}.xlsx")
                                                     },
-                                                    onImportCoaExcel = {
-                                                        coaExcelImportLauncher.launch(arrayOf("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "text/csv", "*/*"))
+                                                    onDownloadCoaTemplate = {
+                                                        viewModel.setAwaitingExternalActivity(true)
+                                                        coaTemplateDownloadLauncher.launch("Bravo_COA_Template.xlsx")
+                                                    },
+                                                    onImportCoaExcel = { updateExisting ->
+                                                        pendingImportUpdateExisting = updateExisting
+                                                        viewModel.setAwaitingExternalActivity(true)
+                                                        coaExcelImportLauncher.launch(
+                                                            arrayOf(
+                                                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                                                "text/csv",
+                                                                "text/tab-separated-values",
+                                                                "*/*"
+                                                            )
+                                                        )
                                                     },
                                                     onLookupHistoricalRate = viewModel::lookupHistoricalRate,
                                                     onSaveOpeningDraft = viewModel::saveOpeningBalanceDraft,
@@ -441,10 +499,12 @@ fun BravoAppShell(
                                             onRefreshAllReports = { viewModel.refreshAllReports() },
                                             onExportPdf = { kind ->
                                                 pendingExportKind = kind
+                                                viewModel.setAwaitingExternalActivity(true)
                                                 pdfExportLauncher.launch("Bravo_${kind.name}_${DateUtils.formatDate(System.currentTimeMillis())}.pdf")
                                             },
                                             onExportXlsx = { kind ->
                                                 pendingExportKind = kind
+                                                viewModel.setAwaitingExternalActivity(true)
                                                 xlsxExportLauncher.launch("Bravo_${kind.name}_${DateUtils.formatDate(System.currentTimeMillis())}.xlsx")
                                             },
                                             onPrintReport = { kind -> viewModel.printReport(context, kind) },
@@ -459,10 +519,12 @@ fun BravoAppShell(
                                                         putExtra(Intent.EXTRA_STREAM, uri)
                                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                                     }
+                                                    viewModel.setAwaitingExternalActivity(true)
                                                     context.startActivity(Intent.createChooser(intent, "مشاركة ${kind.titleAr}"))
                                                 }
                                             },
                                             onExportCsv = {
+                                                viewModel.setAwaitingExternalActivity(true)
                                                 csvExportLauncher.launch("Bravo_TrialBalance_${DateUtils.formatDate(System.currentTimeMillis())}.csv")
                                             },
                                             onOpenAccountStatement = viewModel::loadAccountStatement,
@@ -470,6 +532,7 @@ fun BravoAppShell(
                                             onRunAiAudit = viewModel::runAiAudit,
                                             onCreateDraftFromSuggestion = viewModel::createDraftFromAiSuggestion,
                                             onPickFileToInspect = {
+                                                viewModel.setAwaitingExternalActivity(true)
                                                 aiFileInspectLauncher.launch(arrayOf("application/pdf", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "text/csv", "*/*"))
                                             }
                                         )
@@ -481,7 +544,7 @@ fun BravoAppShell(
                                             onUpdateSettings = viewModel::updateCompanySettings,
                                             onSelectCompany = viewModel::switchCompany,
                                             onSelectBranch = viewModel::switchBranch,
-                                            onSelectUser = viewModel::switchUser,
+                                            onSwitchUserWithPin = viewModel::switchUserWithPin,
                                             onCreateUser = viewModel::createUser,
                                             onUpdateUserPermissions = viewModel::updateUserPermissions,
                                             onChangeOwnPin = viewModel::changeOwnPin,
@@ -490,9 +553,11 @@ fun BravoAppShell(
                                             onReopenPeriod = viewModel::reopenFiscalPeriod,
                                             onCloseFiscalYear = viewModel::closeFiscalYear,
                                             onTriggerBackup = {
+                                                viewModel.setAwaitingExternalActivity(true)
                                                 backupExportLauncher.launch("Bravo_Backup_v3_${DateUtils.formatDate(System.currentTimeMillis())}.json")
                                             },
                                             onTriggerRestore = {
+                                                viewModel.setAwaitingExternalActivity(true)
                                                 backupRestoreLauncher.launch(arrayOf("application/json", "*/*"))
                                             }
                                         )
@@ -514,7 +579,7 @@ fun BravoAppShell(
                     activeUser = state.activeUser,
                     onSelectCompany = viewModel::switchCompany,
                     onSelectBranch = viewModel::switchBranch,
-                    onSelectUser = viewModel::switchUser,
+                    onSwitchUserWithPin = viewModel::switchUserWithPin,
                     onDismiss = { showContextDialog = false }
                 )
             }

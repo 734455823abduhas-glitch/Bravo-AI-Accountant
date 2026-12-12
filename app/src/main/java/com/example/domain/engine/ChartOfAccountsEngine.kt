@@ -382,21 +382,39 @@ class ChartOfAccountsEngine(
             entityType = "AccountImport"
         )
 
-        val rows = try {
-            CoaExcelCodec.parseImportBytes(bytes)
+        val parseReport = try {
+            CoaExcelCodec.parseImportWithReport(bytes)
         } catch (e: Exception) {
             throw AccountingException.ValidationError("تعذر قراءة ملف Excel: ${e.message}")
         }
+        val rows = parseReport.rows
         if (rows.isEmpty()) {
+            if (parseReport.rowErrors.isNotEmpty()) {
+                throw AccountingException.ValidationError(
+                    "تعذر استيراد ملف Excel:\n${parseReport.rowErrors.take(5).joinToString("\n")}"
+                )
+            }
             throw AccountingException.ValidationError("ملف Excel فارغ أو لا يحتوي على صفوف حسابات صالحة")
         }
 
         return db.withTransaction {
-            val remaining = rows.toMutableList()
+            val deduplicated = ArrayList<CoaExcelRow>(rows.size)
+            val seenCodesInFile = HashSet<String>(rows.size)
+            val errors = parseReport.rowErrors.toMutableList()
+            var skipped = 0
+
+            for (r in rows) {
+                if (!seenCodesInFile.add(r.code)) {
+                    errors.add("تكرار رقم الحساب داخل الملف: ${r.code}")
+                    skipped++
+                } else {
+                    deduplicated.add(r)
+                }
+            }
+
+            val remaining = deduplicated.toMutableList()
             var inserted = 0
             var updated = 0
-            var skipped = 0
-            val errors = mutableListOf<String>()
 
             // Multi-pass topological resolution so parents created in the same file resolve cleanly
             var progressed = true
@@ -448,7 +466,7 @@ class ChartOfAccountsEngine(
                                 nameAr = row.nameAr,
                                 nameEn = row.nameEn,
                                 classification = row.classification,
-                                normalBalance = row.normalBalance,
+                                normalBalance = if (row.hasExplicitNormalBalance) row.normalBalance else existing.normalBalance,
                                 isPostable = row.isPostable,
                                 currencyCode = row.currencyCode,
                                 requireCostCenter = row.requireCostCenter,
@@ -467,6 +485,10 @@ class ChartOfAccountsEngine(
                                 errors.add("الحساب ${row.code}: الأب (${parent.code}) مرتبط بحركات مالية")
                                 continue
                             }
+                            if (row.hasExplicitAccountType && row.accountType != parent.accountType) {
+                                errors.add("الحساب ${row.code}: نوع الحساب (${row.accountType.labelAr}) لا يطابق نوع الحساب الأب (${parent.accountType.labelAr})")
+                                continue
+                            }
                             if (parent.isPostable) {
                                 accountDao.updateAccount(parent.copy(isPostable = false, updatedAt = System.currentTimeMillis()))
                             }
@@ -474,6 +496,11 @@ class ChartOfAccountsEngine(
                         val level = (parent?.level ?: 0) + 1
                         val path = if (parent == null) "/${row.code}/" else "${parent.path}${row.code}/"
                         val resolvedType = parent?.accountType ?: row.accountType
+                        val resolvedNormal = if (row.hasExplicitNormalBalance) {
+                            row.normalBalance
+                        } else {
+                            parent?.normalBalance ?: resolvedType.defaultNormalBalance
+                        }
                         accountDao.insertAccount(
                             AccountEntity(
                                 companyId = companyId,
@@ -485,7 +512,7 @@ class ChartOfAccountsEngine(
                                 nameEn = row.nameEn,
                                 accountType = resolvedType,
                                 classification = row.classification,
-                                normalBalance = row.normalBalance,
+                                normalBalance = resolvedNormal,
                                 isPostable = row.isPostable,
                                 currencyCode = row.currencyCode,
                                 requireCostCenter = row.requireCostCenter,

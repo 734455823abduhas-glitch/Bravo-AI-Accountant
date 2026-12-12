@@ -19,6 +19,10 @@ data class UserEntity(
     val fullNameAr: String,
     val role: UserRole,
     val pinHash: String,
+    val pinSalt: String? = null,
+    val failedLoginAttempts: Int = 0,
+    val lockedUntilEpochMs: Long = 0L,
+    val mustChangePin: Boolean = false,
     val customPermissionsCsv: String? = null,
     val isActive: Boolean = true,
     val createdAt: Long = System.currentTimeMillis()

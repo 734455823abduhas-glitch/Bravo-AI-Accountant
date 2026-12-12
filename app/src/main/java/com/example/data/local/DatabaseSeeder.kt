@@ -39,7 +39,7 @@ import java.math.BigDecimal
  */
 class DatabaseSeeder(private val db: BravoAccountingDatabase) {
 
-    suspend fun ensureInitialized() {
+    suspend fun ensureInitialized(seedDefaultUsers: Boolean = com.example.BuildConfig.DEBUG) {
         db.withTransaction {
             val existingCompanies = db.organizationDao().getAllCompanies()
             if (existingCompanies.isNotEmpty()) {
@@ -60,39 +60,50 @@ class DatabaseSeeder(private val db: BravoAccountingDatabase) {
             )
             currencies.forEach { db.currencyDao().upsertCurrency(it) }
 
-            // 2. Default Users (RBAC roles)
-            val adminId = db.securityDao().insertUser(
-                UserEntity(
-                    username = "admin",
-                    fullNameAr = "مدير النظام الرئيسي",
-                    role = UserRole.ADMIN,
-                    pinHash = SecurityUtils.sha256("0000")
+            // 2. Default Users (Debug / QA only; Release builds enforce First-Run Admin setup)
+            var adminId: Long? = null
+            if (seedDefaultUsers && db.securityDao().getAllUsers().isEmpty()) {
+                val adminPin = SecurityUtils.hashPin("0000")
+                adminId = db.securityDao().insertUser(
+                    UserEntity(
+                        username = "admin",
+                        fullNameAr = "مدير النظام الرئيسي",
+                        role = UserRole.ADMIN,
+                        pinHash = adminPin.hash,
+                        pinSalt = adminPin.salt
+                    )
                 )
-            )
-            db.securityDao().insertUser(
-                UserEntity(
-                    username = "chief",
-                    fullNameAr = "رئيس الحسابات",
-                    role = UserRole.CHIEF_ACCOUNTANT,
-                    pinHash = SecurityUtils.sha256("1111")
+                val chiefPin = SecurityUtils.hashPin("1111")
+                db.securityDao().insertUser(
+                    UserEntity(
+                        username = "chief",
+                        fullNameAr = "رئيس الحسابات",
+                        role = UserRole.CHIEF_ACCOUNTANT,
+                        pinHash = chiefPin.hash,
+                        pinSalt = chiefPin.salt
+                    )
                 )
-            )
-            db.securityDao().insertUser(
-                UserEntity(
-                    username = "accountant",
-                    fullNameAr = "محاسب قيود",
-                    role = UserRole.ACCOUNTANT,
-                    pinHash = SecurityUtils.sha256("2222")
+                val accountantPin = SecurityUtils.hashPin("2222")
+                db.securityDao().insertUser(
+                    UserEntity(
+                        username = "accountant",
+                        fullNameAr = "محاسب قيود",
+                        role = UserRole.ACCOUNTANT,
+                        pinHash = accountantPin.hash,
+                        pinSalt = accountantPin.salt
+                    )
                 )
-            )
-            db.securityDao().insertUser(
-                UserEntity(
-                    username = "auditor",
-                    fullNameAr = "مراجع داخلي",
-                    role = UserRole.AUDITOR,
-                    pinHash = SecurityUtils.sha256("3333")
+                val auditorPin = SecurityUtils.hashPin("3333")
+                db.securityDao().insertUser(
+                    UserEntity(
+                        username = "auditor",
+                        fullNameAr = "مراجع داخلي",
+                        role = UserRole.AUDITOR,
+                        pinHash = auditorPin.hash,
+                        pinSalt = auditorPin.salt
+                    )
                 )
-            )
+            }
 
             // 3. Default Primary Company
             val companyId = db.organizationDao().insertCompany(
@@ -216,8 +227,8 @@ class DatabaseSeeder(private val db: BravoAccountingDatabase) {
             db.securityDao().insertAuditLog(
                 AuditLogEntity(
                     companyId = companyId,
-                    userId = adminId,
-                    username = "admin",
+                    userId = adminId ?: 0L,
+                    username = if (adminId != null) "admin" else "system",
                     action = AuditAction.CREATE,
                     entityType = "SystemInit",
                     entityId = companyId.toString(),

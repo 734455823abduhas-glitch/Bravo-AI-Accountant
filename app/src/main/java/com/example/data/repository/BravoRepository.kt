@@ -54,6 +54,7 @@ import com.example.domain.engine.BalanceSheetReport
 import com.example.domain.engine.BranchOrCostCenterPnlRow
 import com.example.domain.engine.CashFlowReport
 import com.example.domain.engine.ChartOfAccountsEngine
+import com.example.domain.engine.CoaExcelCodec
 import com.example.domain.engine.CoaExcelImportResult
 import com.example.domain.engine.CreateAccountCommand
 import com.example.domain.engine.CreateBomCommand
@@ -104,6 +105,8 @@ import com.example.domain.engine.UpsertAccountMappingCommand
 import com.example.domain.future.DefaultReportExportGateway
 import com.example.domain.future.ReportExportGateway
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import java.math.BigDecimal
 
@@ -111,11 +114,17 @@ private val Context.bravoSessionDataStore by preferencesDataStore(name = "bravo_
 
 class BravoRepository(
     private val context: Context,
-    private val db: BravoAccountingDatabase
+    private val db: BravoAccountingDatabase,
+    private val clockMs: () -> Long = { System.currentTimeMillis() }
 ) {
+    companion object {
+        const val DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000L
+        const val DEFAULT_BACKGROUND_GRACE_MS = 15_000L
+    }
+
     private val seeder = DatabaseSeeder(db)
     val permissionGuard = PermissionGuard(db.securityDao())
-    val securityEngine = SecurityEngine(db, permissionGuard)
+    val securityEngine = SecurityEngine(db, permissionGuard, clockMs)
     val accountingEngine = AccountingEngine(db, permissionGuard)
     val chartOfAccountsEngine = ChartOfAccountsEngine(db, permissionGuard)
     val openingBalanceEngine = OpeningBalanceEngine(db, permissionGuard, accountingEngine)
@@ -133,18 +142,29 @@ class BravoRepository(
     private object PrefKeys {
         val ACTIVE_COMPANY_ID = longPreferencesKey("active_company_id")
         val ACTIVE_BRANCH_ID = longPreferencesKey("active_branch_id")
-        val ACTIVE_USER_ID = longPreferencesKey("active_user_id")
-        val SESSION_UNLOCKED = booleanPreferencesKey("session_unlocked")
+        // Legacy keys cleaned up during initialization; session state is strictly in-memory
+        val LEGACY_ACTIVE_USER_ID = longPreferencesKey("active_user_id")
+        val LEGACY_SESSION_UNLOCKED = booleanPreferencesKey("session_unlocked")
     }
 
-    suspend fun initializeDatabase() {
-        seeder.ensureInitialized()
+    private val _activeUserId = MutableStateFlow<Long?>(null)
+    private val _sessionUnlocked = MutableStateFlow(false)
+    @Volatile private var lastActivityEpochMs: Long = 0L
+    @Volatile private var backgroundedAtEpochMs: Long? = null
+    @Volatile var isAwaitingExternalActivity: Boolean = false
+
+    suspend fun initializeDatabase(seedDefaultUsers: Boolean = com.example.BuildConfig.DEBUG) {
+        seeder.ensureInitialized(seedDefaultUsers)
+        context.bravoSessionDataStore.edit { prefs ->
+            prefs.remove(PrefKeys.LEGACY_ACTIVE_USER_ID)
+            prefs.remove(PrefKeys.LEGACY_SESSION_UNLOCKED)
+        }
     }
 
     val activeCompanyIdFlow: Flow<Long?> = context.bravoSessionDataStore.data.map { it[PrefKeys.ACTIVE_COMPANY_ID] }
     val activeBranchIdFlow: Flow<Long?> = context.bravoSessionDataStore.data.map { it[PrefKeys.ACTIVE_BRANCH_ID] }
-    val activeUserIdFlow: Flow<Long?> = context.bravoSessionDataStore.data.map { it[PrefKeys.ACTIVE_USER_ID] }
-    val sessionUnlockedFlow: Flow<Boolean> = context.bravoSessionDataStore.data.map { it[PrefKeys.SESSION_UNLOCKED] ?: false }
+    val activeUserIdFlow: Flow<Long?> = _activeUserId.asStateFlow()
+    val sessionUnlockedFlow: Flow<Boolean> = _sessionUnlocked.asStateFlow()
 
     suspend fun setActiveCompany(companyId: Long) {
         val branches = db.organizationDao().getAllBranches().filter { it.companyId == companyId && it.isActive }
@@ -163,35 +183,97 @@ class BravoRepository(
         context.bravoSessionDataStore.edit { it[PrefKeys.ACTIVE_BRANCH_ID] = branchId }
     }
 
-    suspend fun setActiveUser(userId: Long, companyId: Long?) {
-        val user = db.securityDao().getUserById(userId) ?: return
-        context.bravoSessionDataStore.edit { it[PrefKeys.ACTIVE_USER_ID] = userId }
-        db.securityDao().insertAuditLog(
-            AuditLogEntity(
-                companyId = companyId,
-                userId = user.id,
-                username = user.username,
-                action = AuditAction.USER_SWITCH,
-                entityType = "User",
-                entityId = user.id.toString(),
-                summaryAr = "تبديل المستخدم النشط إلى: ${user.fullNameAr} (${user.role.labelAr})"
-            )
-        )
-    }
-
     suspend fun authenticateUser(username: String, pin: String, companyId: Long?): UserEntity {
         val user = securityEngine.authenticate(username, pin, companyId)
-        context.bravoSessionDataStore.edit { prefs ->
-            prefs[PrefKeys.ACTIVE_USER_ID] = user.id
-            prefs[PrefKeys.SESSION_UNLOCKED] = true
-        }
+        _activeUserId.value = user.id
+        _sessionUnlocked.value = true
+        lastActivityEpochMs = clockMs()
+        backgroundedAtEpochMs = null
         return user
     }
 
-    suspend fun lockSession() {
-        context.bravoSessionDataStore.edit { prefs ->
-            prefs[PrefKeys.SESSION_UNLOCKED] = false
+    suspend fun setupInitialAdmin(
+        username: String,
+        fullNameAr: String,
+        pin: String,
+        companyId: Long?
+    ): UserEntity {
+        val admin = securityEngine.createInitialAdmin(username, fullNameAr, pin, companyId)
+        _activeUserId.value = admin.id
+        _sessionUnlocked.value = true
+        lastActivityEpochMs = clockMs()
+        backgroundedAtEpochMs = null
+        return admin
+    }
+
+    suspend fun switchUserWithPin(targetUserId: Long, pin: String, companyId: Long?): UserEntity {
+        val currentUserId = requireActiveAuthenticatedUserId()
+        val target = securityEngine.verifyUserSwitch(currentUserId, targetUserId, pin, companyId)
+        _activeUserId.value = target.id
+        lastActivityEpochMs = clockMs()
+        backgroundedAtEpochMs = null
+        return target
+    }
+
+    fun isSessionUnlockedNow(): Boolean = _sessionUnlocked.value && _activeUserId.value != null
+
+    fun requireActiveAuthenticatedUserId(): Long {
+        if (!_sessionUnlocked.value) throw AccountingException.SessionLocked()
+        return _activeUserId.value ?: throw AccountingException.SessionLocked()
+    }
+
+    fun recordUserActivity() {
+        if (_sessionUnlocked.value) {
+            lastActivityEpochMs = clockMs()
+            backgroundedAtEpochMs = null
         }
+    }
+
+    fun onAppBackgrounded() {
+        if (_sessionUnlocked.value) {
+            backgroundedAtEpochMs = clockMs()
+        }
+    }
+
+    fun onAppForegrounded(
+        backgroundGraceMs: Long = DEFAULT_BACKGROUND_GRACE_MS,
+        idleTimeoutMs: Long = DEFAULT_IDLE_TIMEOUT_MS
+    ): Boolean {
+        if (!_sessionUnlocked.value) return false
+        val now = clockMs()
+        if (isAwaitingExternalActivity) {
+            isAwaitingExternalActivity = false
+            backgroundedAtEpochMs = null
+            lastActivityEpochMs = now
+            return false
+        }
+        val bgAt = backgroundedAtEpochMs
+        val bgExpired = bgAt != null && (now - bgAt) >= backgroundGraceMs
+        val idleExpired = lastActivityEpochMs > 0L && (now - lastActivityEpochMs) >= idleTimeoutMs
+        if (bgExpired || idleExpired) {
+            lockSession()
+            return true
+        }
+        backgroundedAtEpochMs = null
+        lastActivityEpochMs = now
+        return false
+    }
+
+    fun checkIdleTimeout(idleTimeoutMs: Long = DEFAULT_IDLE_TIMEOUT_MS): Boolean {
+        if (!_sessionUnlocked.value || isAwaitingExternalActivity) return false
+        val now = clockMs()
+        if (lastActivityEpochMs > 0L && (now - lastActivityEpochMs) >= idleTimeoutMs) {
+            lockSession()
+            return true
+        }
+        return false
+    }
+
+    fun lockSession() {
+        _sessionUnlocked.value = false
+        _activeUserId.value = null
+        backgroundedAtEpochMs = null
+        isAwaitingExternalActivity = false
     }
 
     // Reactive Flows
@@ -510,6 +592,9 @@ class BravoRepository(
 
     suspend fun deleteAccount(accountId: Long, userId: Long) =
         chartOfAccountsEngine.deleteAccount(accountId, userId)
+
+    fun exportCoaTemplateExcel(): ByteArray =
+        CoaExcelCodec.exportTemplateXlsx()
 
     suspend fun exportCoaExcel(companyId: Long, userId: Long): ByteArray =
         chartOfAccountsEngine.exportChartOfAccountsExcel(companyId, userId)
