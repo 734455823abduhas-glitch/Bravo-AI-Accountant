@@ -356,7 +356,9 @@ fun InventoryScreen(
                             items(filteredMovements, key = { "mv_${it.id}" }) { mv ->
                                 val item = itemMap[mv.itemId]
                                 val wh = whMap[mv.warehouseId]
-                                val isIn = DecimalMath.isPositive(mv.qtyIn)
+                                val isIn = DecimalMath.isPositive(mv.quantityDelta)
+                                val qtyInStr = if (isIn) mv.quantityDelta.toPlainString() else "0"
+                                val qtyOutStr = if (mv.quantityDelta.signum() < 0) mv.quantityDelta.abs().toPlainString() else "0"
                                 Card(
                                     onClick = { onOpenItemDetail(mv.itemId) },
                                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -375,7 +377,7 @@ fun InventoryScreen(
                                             )
                                         }
                                         Text(
-                                            "${DateUtils.formatDateTime(mv.movementDate)} • وارد: ${mv.qtyIn.toPlainString()} • صادر: ${mv.qtyOut.toPlainString()} • تكلفة الوحدة: ${mv.unitCostBase.toPlainString()}",
+                                            "${DateUtils.formatDateTime(mv.movementDate)} • وارد: $qtyInStr • صادر: $qtyOutStr • تكلفة الوحدة: ${mv.unitCostBase.toPlainString()}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -760,7 +762,9 @@ fun ItemDetailScreen(
                             Text("${mv.movementType.labelAr} • ${wh?.nameAr ?: ""}", fontWeight = FontWeight.Bold)
                             Text(DateUtils.formatDate(mv.movementDate), style = MaterialTheme.typography.labelSmall)
                         }
-                        Text("وارد: ${mv.qtyIn.toPlainString()} • صادر: ${mv.qtyOut.toPlainString()} • التكلفة: ${mv.totalCostBase.toPlainString()}", style = MaterialTheme.typography.bodySmall)
+                        val qtyInStr = if (DecimalMath.isPositive(mv.quantityDelta)) mv.quantityDelta.toPlainString() else "0"
+                        val qtyOutStr = if (mv.quantityDelta.signum() < 0) mv.quantityDelta.abs().toPlainString() else "0"
+                        Text("وارد: $qtyInStr • صادر: $qtyOutStr • التكلفة: ${mv.totalCostBase.toPlainString()}", style = MaterialTheme.typography.bodySmall)
                         if (mv.notes.isNotBlank()) Text(mv.notes, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }

@@ -264,7 +264,7 @@ fun ManufacturingScreen(
                                         StatusPill("${bom.lines.size} خامات", NavyContainer, NavyPrimary, compact = true)
                                     }
                                     Text(
-                                        "المنتج التام: $finName • حجم الدفعة: ${bom.header.outputQty.toPlainString()} • تشغيل: ${DecimalMath.formatMoney(bom.header.overheadCostPerBatchBase, 2, ccy)}",
+                                        "المنتج التام: $finName • حجم الدفعة: ${bom.header.standardBatchQty.toPlainString()} • تشغيل: ${DecimalMath.formatMoney(bom.header.standardOverheadBase, 2, ccy)}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -472,7 +472,7 @@ fun CompleteProductionScreen(
                 Card(colors = CardDefaults.cardColors(containerColor = NavyContainer.copy(alpha = 0.4f)), modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("أمر التصنيع: ${order.orderNumber}", fontWeight = FontWeight.Bold)
-                        Text("الكمية المخططة: ${order.plannedQty.toPlainString()} • تكلفة الخامات المصروفة: ${order.rawMaterialCostBase.toPlainString()}", style = MaterialTheme.typography.bodySmall)
+                        Text("الكمية المخططة: ${order.plannedQty.toPlainString()} • تكلفة الخامات المصروفة: ${order.materialCostBase.toPlainString()}", style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -531,7 +531,7 @@ fun ProductionOrderDetailScreen(
                         HorizontalDivider()
                         Text("مستودع الخامات: ${whMap[order.rawWarehouseId]?.nameAr ?: "-"} • مستودع التام: ${whMap[order.finishedWarehouseId]?.nameAr ?: "-"}", style = MaterialTheme.typography.bodySmall)
                         Text("مخطط: ${order.plannedQty.toPlainString()} • إنتاج جيد: ${order.actualGoodQty.toPlainString()} • هالك: ${order.scrapQty.toPlainString()}", style = MaterialTheme.typography.bodySmall)
-                        Text("تكلفة الخامات: ${DecimalMath.formatMoney(order.rawMaterialCostBase, 2, ccy)} • التشغيل: ${DecimalMath.formatMoney(order.overheadCostBase, 2, ccy)}", style = MaterialTheme.typography.bodySmall)
+                        Text("تكلفة الخامات: ${DecimalMath.formatMoney(order.materialCostBase, 2, ccy)} • التشغيل: ${DecimalMath.formatMoney(order.overheadCostBase, 2, ccy)}", style = MaterialTheme.typography.bodySmall)
                         Text("الإجمالي: ${DecimalMath.formatMoney(order.totalCostBase, 2, ccy)}", fontWeight = FontWeight.Bold, color = BalancedGreen)
                     }
                 }
@@ -574,7 +574,7 @@ fun ProductionOrderDetailScreen(
                     ) {
                         Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(raw?.nameAr ?: "خامة", fontWeight = FontWeight.SemiBold)
-                            Text("${bl.quantityPerBatch.toPlainString()} ${raw?.baseUnit ?: ""} (هالك ${bl.scrapPercent.toPlainString()}%)", style = MaterialTheme.typography.bodySmall)
+                            Text("${bl.quantityPerBatch.toPlainString()} ${raw?.baseUnit ?: ""} (هالك ${bl.scrapAllowancePercent.toPlainString()}%)", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }

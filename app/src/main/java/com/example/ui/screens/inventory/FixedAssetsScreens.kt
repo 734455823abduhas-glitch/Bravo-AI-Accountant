@@ -92,7 +92,7 @@ fun FixedAssetsScreen(
         val byStatus = if (statusFilter == null) state.fixedAssets else state.fixedAssets.filter { it.status == statusFilter }
         val q = searchQuery.trim()
         if (q.isEmpty()) byStatus else byStatus.filter {
-            it.assetCode.contains(q, true) || it.nameAr.contains(q, true) || it.categoryAr.contains(q, true)
+            it.assetCode.contains(q, true) || it.nameAr.contains(q, true) || it.categoryNameAr.contains(q, true)
         }
     }
 
@@ -181,7 +181,7 @@ fun FixedAssetsScreen(
                                     )
                                 }
                                 Text(
-                                    "${asset.categoryAr} • ${asset.depreciationMethod.labelAr} • العمر: ${asset.usefulLifeMonths} شهر",
+                                    "${asset.categoryNameAr} • ${asset.depreciationMethod.labelAr} • العمر: ${asset.usefulLifeMonths} شهر",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -425,7 +425,7 @@ fun FixedAssetDetailScreen(
 
     BravoFullScreenScaffold(
         title = asset?.nameAr ?: "بطاقة أصل ثابت",
-        subtitle = asset?.let { "${it.assetCode} • ${it.categoryAr}" },
+        subtitle = asset?.let { "${it.assetCode} • ${it.categoryNameAr}" },
         onBack = onBack
     ) { innerPadding ->
         if (asset == null) {
@@ -455,7 +455,7 @@ fun FixedAssetDetailScreen(
                         }
                         Text(asset.nameAr, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         HorizontalDivider()
-                        Text("التصنيف: ${asset.categoryAr} • الطريقة: ${asset.depreciationMethod.labelAr}", style = MaterialTheme.typography.bodySmall)
+                        Text("التصنيف: ${asset.categoryNameAr} • الطريقة: ${asset.depreciationMethod.labelAr}", style = MaterialTheme.typography.bodySmall)
                         Text("تاريخ الاستحواذ: ${DateUtils.formatDate(asset.acquisitionDate)} • العمر الإنتاجي: ${asset.usefulLifeMonths} شهر", style = MaterialTheme.typography.bodySmall)
                         Text("التكلفة: ${DecimalMath.formatMoney(asset.costBase, 2, ccy)} • الخردة: ${DecimalMath.formatMoney(asset.salvageValueBase, 2, ccy)}", style = MaterialTheme.typography.bodySmall)
                         Text("مجمع الإهلاك: ${DecimalMath.formatMoney(asset.accumulatedDepreciationBase, 2, ccy)}", style = MaterialTheme.typography.bodySmall, color = CrimsonAccent)

@@ -270,10 +270,10 @@ fun InvoiceDetailScreen(
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(itemObj?.let { "${it.sku} - ${it.nameAr}" } ?: "صنف #${line.itemId}", fontWeight = FontWeight.Bold)
-                            MonoAmountText(line.lineTotalBase, ccy, fontSize = 14.sp)
+                            MonoAmountText(line.lineTotalForeign, inv.currencyCode, fontSize = 14.sp)
                         }
                         Text(
-                            "الكمية: ${line.quantityBaseUnit.toPlainString()} ${itemObj?.baseUnit ?: ""} × السعر: ${line.unitPriceForeign.toPlainString()} • خصم: ${line.discountPercent.toPlainString()}% • ضريبة: ${line.taxAmountForeign.toPlainString()}",
+                            "الكمية: ${line.baseQuantity.toPlainString()} ${itemObj?.baseUnit ?: ""} × السعر: ${line.unitPriceForeign.toPlainString()} • خصم: ${line.discountPercent.toPlainString()}% • ضريبة: ${line.lineTaxForeign.toPlainString()}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

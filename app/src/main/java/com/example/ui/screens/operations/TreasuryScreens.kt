@@ -168,7 +168,7 @@ fun TreasuryScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("${tr.code} - ${tr.nameAr}", fontWeight = FontWeight.Bold)
                                 Text("${tr.treasuryType.labelAr} • ${tr.currencyCode}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                tr.ibanOrAccountNo?.takeIf { it.isNotBlank() }?.let {
+                                (tr.iban?.takeIf { it.isNotBlank() } ?: tr.bankAccountNo?.takeIf { it.isNotBlank() })?.let {
                                     Text("IBAN: $it", fontFamily = MonoFontFamily, style = MaterialTheme.typography.labelSmall)
                                 }
                             }
@@ -292,7 +292,7 @@ fun TreasuryDetailScreen(
                         HorizontalDivider()
                         Text("الحساب المحاسبي: ${glAccount?.let { "${it.code} - ${it.nameAr}" } ?: "#${treasury.glAccountId}"}", style = MaterialTheme.typography.bodySmall)
                         Text("العملة: ${treasury.currencyCode}", style = MaterialTheme.typography.bodySmall)
-                        treasury.ibanOrAccountNo?.takeIf { it.isNotBlank() }?.let {
+                        (treasury.iban?.takeIf { it.isNotBlank() } ?: treasury.bankAccountNo?.takeIf { it.isNotBlank() })?.let {
                             Text("IBAN / رقم الحساب: $it", style = MaterialTheme.typography.bodySmall, fontFamily = MonoFontFamily)
                         }
                     }
