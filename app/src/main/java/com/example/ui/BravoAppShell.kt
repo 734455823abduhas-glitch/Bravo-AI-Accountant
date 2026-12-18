@@ -185,7 +185,9 @@ fun BravoAppShell(
     }
 
     fun pushRoute(route: BravoRoute) {
-        backStack = backStack + route
+        if (backStack.lastOrNull() != route) {
+            backStack = backStack + route
+        }
     }
 
     fun popRoute() {
@@ -197,6 +199,13 @@ fun BravoAppShell(
     }
 
     var showContextDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(state.isSessionUnlocked) {
+        if (!state.isSessionUnlocked) {
+            backStack = listOf(BravoRoute.DashboardHub)
+            showContextDialog = false
+        }
+    }
+
     var pendingExportKind by remember { mutableStateOf(ReportKind.TRIAL_BALANCE) }
     var pendingImportUpdateExisting by remember { mutableStateOf(false) }
 
