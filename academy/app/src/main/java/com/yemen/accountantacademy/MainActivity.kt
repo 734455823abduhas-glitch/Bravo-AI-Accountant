@@ -32,6 +32,7 @@ private val red=Color(0xFFB42318)
 class MainActivity:ComponentActivity(){
  override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);setContent{App(AcademyDatabase.get(this))}}
 }
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun App(db:AcademyDatabase){
  var screen by remember{mutableStateOf("home")}
  var cat by remember{mutableStateOf("all")}
