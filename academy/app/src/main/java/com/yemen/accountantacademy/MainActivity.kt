@@ -105,7 +105,8 @@ class MainActivity:ComponentActivity(){
   Text(value,fontSize=12.sp,color=Color(0xFF263D37),fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(.62f))
  }
 }
-\n@Composable private fun Quiz(p:PaddingValues,cat:String,save:(Q,Int)->Unit,home:()->Unit){
+
+@Composable private fun Quiz(p:PaddingValues,cat:String,save:(Q,Int)->Unit,home:()->Unit){
  val list=remember(cat){if(cat=="all")Bank.qs else Bank.qs.filter{it.cat==cat}}
  var index by remember(cat){mutableIntStateOf(0)}
  var choice by remember(cat,index){mutableIntStateOf(-1)}
