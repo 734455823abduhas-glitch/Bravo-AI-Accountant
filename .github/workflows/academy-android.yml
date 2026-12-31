@@ -3,7 +3,7 @@ on:
   push:
     branches: [feature/yemen-practical-accountant-academy]
   pull_request:
-    branches: [feature/yemen-practical-accountant-academy]
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
