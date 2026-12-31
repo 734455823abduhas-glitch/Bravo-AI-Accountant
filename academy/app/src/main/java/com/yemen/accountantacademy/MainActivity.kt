@@ -73,7 +73,39 @@ class MainActivity:ComponentActivity(){
 @Composable private fun Metric(title:String,value:String,modifier:Modifier){
  Card(modifier,shape=RoundedCornerShape(14.dp),colors=CardDefaults.cardColors(containerColor=Color.White)){Column(Modifier.padding(13.dp)){Icon(Icons.Default.CheckCircle,null,tint=teal);Text(value,fontSize=23.sp,fontWeight=FontWeight.Bold,color=navy);Text(title,fontSize=11.sp,color=Color.Gray)}}
 }
-@Composable private fun Quiz(p:PaddingValues,cat:String,save:(Q,Int)->Unit,home:()->Unit){
+
+@Composable private fun DocumentPreview(q:Q){
+ Card(Modifier.fillMaxWidth(),shape=RoundedCornerShape(8.dp),border=BorderStroke(1.dp,Color(0xFFD8CCAE)),colors=CardDefaults.cardColors(containerColor=Color(0xFFFFF8E8))){
+  Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(9.dp)){
+   Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
+    Text("ملف مستندات المنشأة",fontSize=11.sp,color=Color(0xFF76664A),fontWeight=FontWeight.Bold)
+    Surface(color=Color(0xFF174F47),shape=RoundedCornerShape(4.dp)){Text(q.documentStatus,Modifier.padding(horizontal=9.dp,vertical=5.dp),fontSize=10.sp,color=Color.White)}
+   }
+   Divider(color=Color(0xFFD8CCAE))
+   Text(q.documentType.uppercase(),fontSize=12.sp,color=Color(0xFF174F47),fontWeight=FontWeight.Bold)
+   Text(q.title,fontSize=22.sp,color=Color(0xFF1C3933),fontWeight=FontWeight.ExtraBold)
+   Text("مرجع المستند: "+(q.reference.ifBlank{"غير محدد"}),fontSize=12.sp,color=Color(0xFF675D4A))
+   Divider(color=Color(0xFFE4D9C3))
+   DocumentLine("التاريخ",q.documentDate.ifBlank{"حسب ملف الحالة"})
+   DocumentLine("الجهة",q.counterparty.ifBlank{"راجع بيانات الحالة"})
+   DocumentLine("القيمة / الكمية",q.amount.ifBlank{"راجع تفاصيل المستند"})
+   DocumentLine("الحساب المقترح للفحص",q.proposedAccount)
+   Divider(color=Color(0xFFE4D9C3))
+   Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+    Text("مستوى المخاطر",fontSize=11.sp,color=Color(0xFF675D4A))
+    Text(q.riskLevel,fontSize=11.sp,color=if(q.riskLevel=="مرتفع")Color(0xFFB42318) else Color(0xFF8A6418),fontWeight=FontWeight.Bold)
+   }
+   Text("نموذج تدريبي افتراضي - لا يمثل مستنداً حقيقياً",fontSize=9.sp,color=Color(0xFF8A806D))
+  }
+ }
+}
+@Composable private fun DocumentLine(label:String,value:String){
+ Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.Top){
+  Text(label,fontSize=11.sp,color=Color(0xFF76664A),modifier=Modifier.weight(.38f))
+  Text(value,fontSize=12.sp,color=Color(0xFF263D37),fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(.62f))
+ }
+}
+\n@Composable private fun Quiz(p:PaddingValues,cat:String,save:(Q,Int)->Unit,home:()->Unit){
  val list=remember(cat){if(cat=="all")Bank.qs else Bank.qs.filter{it.cat==cat}}
  var index by remember(cat){mutableIntStateOf(0)}
  var choice by remember(cat,index){mutableIntStateOf(-1)}
@@ -84,7 +116,7 @@ class MainActivity:ComponentActivity(){
   Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text(q.group,color=teal,fontWeight=FontWeight.Bold);Text("السؤال "+(index+1)+" من "+list.size,color=Color.Gray,fontSize=12.sp)}
   LinearProgressIndicator(progress={(index+1f)/list.size},modifier=Modifier.fillMaxWidth())
   LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(9.dp)){
-   item{Text(q.title,fontSize=21.sp,fontWeight=FontWeight.Bold,color=navy);Card(colors=CardDefaults.cardColors(containerColor=Color(0xFFEAF1F4))){Column(Modifier.padding(13.dp)){Text("حالة العمل",fontWeight=FontWeight.Bold,color=teal);Text(q.case,color=navy,modifier=Modifier.padding(top=5.dp))}};Text(q.ask,fontWeight=FontWeight.SemiBold,color=navy,modifier=Modifier.padding(top=6.dp))}
+   item{Text(q.title,fontSize=21.sp,fontWeight=FontWeight.Bold,color=navy);DocumentPreview(q);Card(colors=CardDefaults.cardColors(containerColor=Color(0xFFEAF1F4))){Column(Modifier.padding(13.dp)){Text("خلفية الحالة",fontWeight=FontWeight.Bold,color=teal);Text(q.case,color=navy,modifier=Modifier.padding(top=5.dp))}};Text(q.ask,fontWeight=FontWeight.SemiBold,color=navy,modifier=Modifier.padding(top=6.dp))}
    items(q.options.indices.toList()){i->
     val isRight=done&&i==q.answer
     val isWrong=done&&choice==i&&i!=q.answer
